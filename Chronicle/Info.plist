@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>Chronicle</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>chronicle.deeplink</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>chronicle</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array/>
+	<key>NSCameraUsageDescription</key>
+	<string>Chronicle uses your camera to scan book barcodes and capture photos for your journal.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Chronicle can suggest friends from your contacts (hashed, never stored).</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Chronicle uses Face ID to keep your personal data private.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Chronicle can optionally tag journal entries with your location.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Chronicle uses the microphone for voice notes in your journal.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Chronicle accesses your photo library so you can add photos to journal entries.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
+	<true/>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string></string>
+		<key>UIImageName</key>
+		<string></string>
+	</dict>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+</dict>
+</plist>
