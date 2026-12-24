@@ -42,6 +42,7 @@ struct BooksHomeView: View {
             }
             .navigationDestination(item: $selectedBook) { book in
                 BookDetailView(book: book)
+                    .onDisappear { vm.load(context: context) }
             }
         }
     }
@@ -81,7 +82,7 @@ struct BooksHomeView: View {
     }
 
     private var weeklyReadingDays: Int {
-        let weekStart = Calendar.current.date(byAdding: .day, value: -7, to: .now)!
+        let weekStart = Date.now.addingTimeInterval(-7 * 86_400)
         let days = Set(
             vm.books.flatMap(\.sessions)
                 .filter { $0.startedAt >= weekStart }
@@ -184,10 +185,12 @@ struct BooksHomeView: View {
 
     private func yearGoalSubtitle(read: Int, goal: Int) -> String {
         let remaining = goal - read
-        let weeksLeft = Calendar.current.dateComponents([.weekOfYear], from: .now, to: Calendar.current.date(from: DateComponents(year: Calendar.current.component(.year, from: .now), month: 12, day: 31))!).weekOfYear ?? 1
+        let yearEnd = Calendar.current.dateInterval(of: .year, for: .now)?.end ?? .now
+        let weeksLeft = Calendar.current.dateComponents([.weekOfYear], from: .now, to: yearEnd).weekOfYear ?? 1
         if remaining <= 0 { return "🎉 Goal reached! Incredible!" }
-        if weeksLeft <= 0 { return "\(remaining) books left to reach your goal" }
         let pace = Double(remaining) / Double(max(1, weeksLeft))
+        // Late in the year the pace turns silly, so just say what is left.
+        if weeksLeft < 1 || pace > 2 { return "\(remaining) more to reach your goal" }
         return String(format: "%.1f books/week to reach your goal", pace)
     }
 
@@ -239,7 +242,7 @@ struct BooksHomeView: View {
                 }
 
                 LazyVStack(spacing: ChronicleSpacing.s) {
-                    ForEach(vm.filtered.prefix(25)) { book in
+                    ForEach(vm.filtered.prefix(200)) { book in
                         BookRowCard(book: book)
                             .padding(.horizontal, ChronicleSpacing.pageHorizontal)
                             .onTapGesture { selectedBook = book }

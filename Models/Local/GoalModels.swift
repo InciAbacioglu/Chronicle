@@ -59,7 +59,7 @@ final class Goal {
 
     var daysRemaining: Int? {
         guard let deadline else { return nil }
-        return Calendar.current.dateComponents([.day], from: .now, to: deadline).day
+        return Calendar.current.dateComponents([.day], from: Date.now.startOfDay, to: deadline.startOfDay).day
     }
 
     var isOverdue: Bool {

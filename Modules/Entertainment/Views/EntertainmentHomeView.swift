@@ -14,7 +14,8 @@ struct EntertainmentHomeView: View {
                 VStack(spacing: ChronicleSpacing.xl2) {
                     statsRow
                     if !vm.watchingNow.isEmpty { watchingNowSection }
-                    trendingSection
+                    // Trending lists need a TMDB key.
+                    if TMDBService.shared.isConfigured { trendingSection }
                     myLibrarySection
                     Spacer(minLength: 90)
                 }
@@ -180,7 +181,7 @@ struct EntertainmentHomeView: View {
                 }
 
                 LazyVStack(spacing: ChronicleSpacing.s) {
-                    ForEach(vm.filtered.prefix(20)) { item in
+                    ForEach(vm.filtered.prefix(200)) { item in
                         MediaRowCard(item: item)
                             .padding(.horizontal, ChronicleSpacing.pageHorizontal)
                             .onTapGesture { selectedItem = item }

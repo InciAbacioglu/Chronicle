@@ -4,6 +4,7 @@ import SwiftData
 struct FocusHomeView: View {
     @State private var vm = FocusViewModel()
     @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var appState
     @State private var showSession = false
 
     var body: some View {
@@ -24,10 +25,8 @@ struct FocusHomeView: View {
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
             .navigationTitle("Focus")
             .navigationBarTitleDisplayMode(.large)
-            .onAppear {
-                vm.loadHistory(context: context)
-                applyPendingFocusIntent()
-            }
+            .onAppear { vm.loadHistory(context: context) }
+            .task(id: appState.focusRequest) { await startRequestedSession() }
             .fullScreenCover(isPresented: $showSession, onDismiss: { vm.loadHistory(context: context) }) {
                 FocusSessionView(vm: vm)
             }
@@ -155,32 +154,17 @@ struct FocusHomeView: View {
         }
     }
 
-    // MARK: - Pending intent from Capture sheet
-    private func applyPendingFocusIntent() {
-        let key  = "chronicle.pendingFocusDuration"
-        let tKey = "chronicle.pendingFocusType"
-        guard let seconds = UserDefaults.standard.value(forKey: key) as? Int, seconds > 0 else { return }
-
-        let typeRaw = UserDefaults.standard.string(forKey: tKey) ?? FocusType.pomodoro.rawValue
-        if let ft = FocusType(rawValue: typeRaw) {
-            vm.focusType = ft
-        }
-        // If duration doesn't match a preset, use custom
-        let minutes = seconds / 60
-        let preset = FocusType.allCases.first(where: { $0.defaultDuration == seconds && $0 != .custom })
-        if preset == nil {
-            vm.focusType     = .custom
-            vm.customDuration = minutes
-        }
-
-        // Clear the intent
-        UserDefaults.standard.removeObject(forKey: key)
-        UserDefaults.standard.removeObject(forKey: tKey)
-
-        // Auto-open session screen
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            showSession = true
-        }
+    // MARK: - Session asked for by Siri, a link or the capture sheet
+    private func startRequestedSession() async {
+        guard let request = appState.focusRequest else { return }
+        // Give the capture sheets time to close; a cover can't open on top of them.
+        try? await Task.sleep(for: .milliseconds(700))
+        guard !Task.isCancelled else { return }
+        appState.focusRequest = nil
+        guard vm.phase == .idle else { return }
+        vm.configure(minutes: request.minutes, type: request.type)
+        vm.start(context: context)
+        showSession = true
     }
 }
 
@@ -285,7 +269,7 @@ struct FocusSessionView: View {
                 // Dismiss / Stop
                 HStack {
                     Button {
-                        vm.stop(context: context)
+                        if vm.phase != .completed { vm.stop(context: context) }
                         dismiss()
                     } label: {
                         Image(systemName: "xmark")
@@ -356,10 +340,11 @@ struct FocusSessionView: View {
         .onAppear {
             pulseScale = 1.08
         }
-        .onChange(of: vm.phase) { _, phase in
-            if phase == .completed {
-                dismiss()
-            }
+        .interactiveDismissDisabled()
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            if vm.phase == .completed { vm.dismissCompleted() }
         }
     }
 
@@ -383,7 +368,7 @@ struct FocusSessionView: View {
 
             // Pause / Resume
             Button {
-                vm.togglePause()
+                vm.togglePause(context: context)
             } label: {
                 ZStack {
                     Circle()

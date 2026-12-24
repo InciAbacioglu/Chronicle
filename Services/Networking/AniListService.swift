@@ -1,18 +1,6 @@
 import Foundation
 
 // MARK: - AniList GraphQL DTOs
-struct AniListSearchResponse: Decodable {
-    let data: AniListData
-
-    struct AniListData: Decodable {
-        let page: AniListPage
-    }
-
-    struct AniListPage: Decodable {
-        let media: [AniListMedia]
-    }
-}
-
 struct AniListMedia: Decodable, Identifiable {
     let id: Int
     let title: Title
@@ -56,7 +44,6 @@ struct AniListMedia: Decodable, Identifiable {
         item.totalEpisodes = episodes ?? chapters
         item.genres        = genres ?? []
         item.releaseDate   = startDate?.yearString
-        if let score = averageScore { item.rating = Double(score) / 20 }  // 0-100 → 0-5
         return item
     }
 }
@@ -72,13 +59,20 @@ final class AniListService {
 
     struct GraphQLBody: Encodable {
         let query: String
-        let variables: [String: String]
+        let variables: Variables
+        struct Variables: Encodable {
+            let search: String
+            let type: String
+            let page: Int
+        }
     }
 
     struct GraphQLResponse: Decodable {
         let data: ResponseData
         struct ResponseData: Decodable {
             let page: Page
+            // AniList names this field after the GraphQL type, with a capital P.
+            enum CodingKeys: String, CodingKey { case page = "Page" }
             struct Page: Decodable {
                 let media: [AniListMedia]
             }
@@ -118,11 +112,7 @@ final class AniListService {
         }
         """
 
-        let body = GraphQLBody(query: gql, variables: [
-            "search": query,
-            "type":   type,
-            "page":   String(page),
-        ])
+        let body = GraphQLBody(query: gql, variables: .init(search: query, type: type, page: page))
 
         let response: GraphQLResponse = try await client.post(url: base, body: body)
         return response.data.page.media

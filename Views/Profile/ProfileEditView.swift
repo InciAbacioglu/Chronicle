@@ -74,12 +74,14 @@ struct ProfileEditView: View {
                             text: $displayName
                         )
 
-                        profileField(
-                            icon: "at",
-                            placeholder: "Username",
-                            text: $username,
-                            isLowercase: true
-                        )
+                        if Features.accounts {
+                            profileField(
+                                icon: "at",
+                                placeholder: "Username",
+                                text: $username,
+                                isLowercase: true
+                            )
+                        }
 
                         if showUsernameError {
                             Text("Username can only contain letters, numbers, and underscores.")

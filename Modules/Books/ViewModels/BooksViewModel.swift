@@ -55,41 +55,46 @@ final class BooksViewModel {
         try context.save()
         load(context: context)
         awardXP(.bookAdded, context: context)
+        checkAchievements(context: context)
         ChronicleAnimations.notification(.success)
     }
 
     // MARK: - Update status
     func updateStatus(_ book: Book, to status: ReadingStatus, context: ModelContext) throws {
+        guard book.readingStatus != status else { return }
         book.readingStatus = status
-        book.updatedAt = .now
-
         if status == .reading && book.startedAt == nil { book.startedAt = .now }
-        if status == .read    && book.finishedAt == nil {
+
+        // Finishing the same book twice doesn't pay twice.
+        let firstFinish = status == .read && !context.hasTimelineEvent(.bookFinished, for: book.id)
+        if status == .read {
             book.finishedAt = .now
-            let event = TimelineEvent(
-                sourceModuleID: "books",
-                sourceEntityID: book.id,
-                eventType: .bookFinished,
-                title: "Finished “\(book.title)”",
-                subtitle: book.authorDisplay
-            )
-            context.insert(event)
+            if let pages = book.pageCount { book.currentPage = pages }
+            if firstFinish {
+                context.insert(TimelineEvent(
+                    sourceModuleID: "books", sourceEntityID: book.id, eventType: .bookFinished,
+                    title: "Finished “\(book.title)”", subtitle: book.authorDisplay))
+            }
             ChronicleAnimations.notification(.success)
+        } else {
+            book.finishedAt = nil
         }
 
         try context.save()
         load(context: context)
+        if firstFinish { awardXP(.bookFinished, context: context) }
+        checkAchievements(context: context)
+    }
 
-        if status == .read {
-            awardXP(.bookFinished, context: context)
-            if let profile = fetchProfile(context: context) {
-                XPService.shared.checkBooksAchievements(readCount: readCount, profile: profile, context: context)
-            }
-        }
+    private func checkAchievements(context: ModelContext) {
+        guard let profile = context.userProfile else { return }
+        XPService.shared.checkBooksAchievements(
+            totalCount: books.count, readCount: readCount, profile: profile, context: context)
     }
 
     // MARK: - Delete
     func delete(_ book: Book, context: ModelContext) throws {
+        context.deleteTimelineEvents(for: book.id)
         context.delete(book)
         try context.save()
         load(context: context)
@@ -97,12 +102,8 @@ final class BooksViewModel {
 
     // MARK: - XP helpers
     private func awardXP(_ award: XPAward, context: ModelContext) {
-        if let profile = fetchProfile(context: context) {
+        if let profile = context.userProfile {
             XPService.shared.award(award, to: profile, context: context)
         }
     }
-    private func fetchProfile(context: ModelContext) -> UserProfile? {
-        try? context.fetch(FetchDescriptor<UserProfile>()).first
-    }
-
 }

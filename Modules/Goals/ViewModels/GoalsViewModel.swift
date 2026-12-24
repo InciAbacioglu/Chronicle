@@ -58,7 +58,8 @@ final class GoalsViewModel {
             sourceModuleID: "goals",
             sourceEntityID: goal.id,
             eventType: .goalCreated,
-            title: "New Goal: \(formTitle)"
+            title: "New Goal: \(formTitle)",
+            isPrivate: formIsPrivate
         )
         context.insert(event)
         try context.save()
@@ -76,52 +77,86 @@ final class GoalsViewModel {
 
     // MARK: - Add milestone
     func addMilestone(title: String, to goal: Goal, context: ModelContext) throws {
-        let m       = Milestone(goalID: goal.id, title: title, order: goal.milestones.count)
-        context.insert(m)
+        guard !title.isBlank else { return }
+        let order = (goal.milestones.map(\.order).max() ?? -1) + 1
+        goal.milestones.append(Milestone(goalID: goal.id, title: title, order: order))
+        goal.progressValue = goal.milestoneFraction
+        if goal.goalStatus == .completed { reopen(goal) }
         try context.save()
         load(context: context)
     }
 
     // MARK: - Toggle milestone
     func toggleMilestone(_ milestone: Milestone, goal: Goal, context: ModelContext) throws {
-        milestone.isCompleted = !milestone.isCompleted
+        milestone.isCompleted.toggle()
         milestone.completedAt = milestone.isCompleted ? .now : nil
+        goal.progressValue = goal.milestoneFraction
+        goal.updatedAt = .now
+        try context.save()
 
-        // Recalculate goal progress
-        let fraction  = Double(goal.completedMilestones) / Double(max(1, goal.milestones.count))
-        goal.progressValue = fraction
-
-        let justCompleted = fraction >= 1 && goal.goalStatus != .completed
-        if justCompleted {
-            goal.goalStatus  = .completed
-            goal.completedAt = .now
-            let event = TimelineEvent(
-                sourceModuleID: "goals",
-                sourceEntityID: goal.id,
-                eventType: .goalCompleted,
-                title: "Goal Achieved: \(goal.title)! 🏆"
-            )
-            context.insert(event)
-            ChronicleAnimations.notification(.success)
+        if let profile = context.userProfile {
+            if milestone.isCompleted {
+                XPService.shared.award(.milestoneCompleted, to: profile, context: context)
+                DailyQuestService.shared.trackProgress(type: "check_goals", context: context)
+            } else {
+                XPService.shared.revoke(.milestoneCompleted, from: profile, context: context)
+            }
         }
+        if goal.progressValue >= 1 {
+            try complete(goal, context: context)
+        } else if goal.goalStatus == .completed {
+            reopen(goal)
+            try context.save()
+        }
+        load(context: context)
+    }
 
+    // MARK: - Progress of goals without milestones
+    func setProgress(_ value: Double, for goal: Goal, context: ModelContext) throws {
+        goal.progressValue = min(1, max(0, value))
+        goal.updatedAt = .now
         try context.save()
         load(context: context)
+    }
 
-        if milestone.isCompleted {
-            if let profile = try? context.fetch(FetchDescriptor<UserProfile>()).first {
-                XPService.shared.award(.milestoneCompleted, to: profile, context: context)
-                if justCompleted {
-                    XPService.shared.award(.goalCompleted, to: profile, context: context)
-                    XPService.shared.checkGoalsAchievements(completedCount: completedGoals.count, profile: profile, context: context)
-                }
-            }
-            DailyQuestService.shared.trackProgress(type: "check_goals", context: context)
+    // MARK: - Status
+    func complete(_ goal: Goal, context: ModelContext) throws {
+        guard goal.goalStatus != .completed else { return }
+        // A goal that is reopened and finished again doesn't pay twice.
+        let isFirst = !context.hasTimelineEvent(.goalCompleted, for: goal.id)
+        goal.goalStatus    = .completed
+        goal.completedAt   = .now
+        goal.progressValue = 1
+        if isFirst {
+            context.insert(TimelineEvent(
+                sourceModuleID: "goals", sourceEntityID: goal.id, eventType: .goalCompleted,
+                title: "Goal Achieved: \(goal.title)! 🏆", isPrivate: goal.isPrivate))
         }
+        try context.save()
+        load(context: context)
+        ChronicleAnimations.notification(.success)
+        if isFirst, let profile = context.userProfile {
+            XPService.shared.award(.goalCompleted, to: profile, context: context)
+            XPService.shared.checkGoalsAchievements(completedCount: completedGoals.count, profile: profile, context: context)
+        }
+    }
+
+    func setStatus(_ status: GoalStatus, for goal: Goal, context: ModelContext) throws {
+        if status == .completed { return try complete(goal, context: context) }
+        reopen(goal, as: status)
+        try context.save()
+        load(context: context)
+    }
+
+    private func reopen(_ goal: Goal, as status: GoalStatus = .active) {
+        goal.goalStatus  = status
+        goal.completedAt = nil
+        if !goal.milestones.isEmpty { goal.progressValue = goal.milestoneFraction }
     }
 
     // MARK: - Delete
     func delete(_ goal: Goal, context: ModelContext) throws {
+        context.deleteTimelineEvents(for: goal.id)
         context.delete(goal)
         try context.save()
         load(context: context)

@@ -1,425 +1,272 @@
-// ⚠️  This file belongs to the ChronicleWidgets EXTENSION TARGET — NOT the main app.
-//     In Xcode: File → New → Target → Widget Extension named "ChronicleWidgets"
-//     Then move this file to that target's membership.
-//     See project.yml for the XcodeGen config.
-
 import WidgetKit
 import SwiftUI
-import SwiftData
 
-// ============================================================
-// MARK: - Shared Widget Colors / Helpers
-// ============================================================
+// All widgets show the same snapshot, which the app writes to the App Group.
 
-private extension Color {
-    static let widgetBackground = Color(uiColor: .systemBackground)
-}
-
-// ============================================================
-// MARK: 1. Habit Streak Widget
-// ============================================================
-
-struct HabitStreakEntry: TimelineEntry {
+struct SnapshotEntry: TimelineEntry {
     let date: Date
-    let habitName: String
-    let streak: Int
-    let isCompletedToday: Bool
-    let accentHex: String
+    let snapshot: WidgetSnapshot
 }
 
-struct HabitStreakProvider: TimelineProvider {
+struct SnapshotProvider: TimelineProvider {
 
-    func placeholder(in context: Context) -> HabitStreakEntry {
-        HabitStreakEntry(date: .now, habitName: "Morning Run",
-                         streak: 14, isCompletedToday: false, accentHex: "#8B5CF6")
+    /// Shown in the widget gallery only.
+    static let example = WidgetSnapshot(
+        habit: .init(name: "Morning walk", streak: 14, lastCompleted: .now, colorHex: "8B5CF6"),
+        book: .init(title: "Project Hail Mary", author: "Andy Weir", currentPage: 220, totalPages: 476),
+        focusDates: [.now, .now, .now],
+        events: [
+            .init(date: .now, icon: "book.fill", title: "Read 24 pages", moduleID: "books"),
+            .init(date: .now, icon: "flame.fill", title: "Completed “Morning walk”", moduleID: "habits"),
+            .init(date: .now, icon: "timer", title: "Deep Work session completed", moduleID: "focus"),
+        ])
+
+    func placeholder(in context: Context) -> SnapshotEntry {
+        SnapshotEntry(date: .now, snapshot: Self.example)
     }
 
-    func getSnapshot(in context: Context, completion: @escaping (HabitStreakEntry) -> Void) {
-        completion(placeholder(in: context))
+    func getSnapshot(in context: Context, completion: @escaping (SnapshotEntry) -> Void) {
+        completion(SnapshotEntry(date: .now, snapshot: context.isPreview ? Self.example : .load()))
     }
 
-    func getTimeline(in context: Context, completion: @escaping (Timeline<HabitStreakEntry>) -> Void) {
-        // TODO: Fetch longest-streak habit from SwiftData via App Group container
-        // let container = try? ModelContainer(for: Habit.self, configurations: .init(groupContainer: .identifier("group.com.yourapp.chronicle")))
-        let entry = placeholder(in: context)
-        let refresh = Calendar.current.startOfDay(for: .now).addingTimeInterval(86400)
-        completion(Timeline(entries: [entry], policy: .after(refresh)))
+    func getTimeline(in context: Context, completion: @escaping (Timeline<SnapshotEntry>) -> Void) {
+        // The app reloads the widgets when something changes. The second entry only
+        // clears "today" at midnight.
+        let snapshot = WidgetSnapshot.load()
+        let midnight = Calendar.current.startOfDay(for: .now.addingTimeInterval(86_400 + 3_600))
+        completion(Timeline(entries: [
+            SnapshotEntry(date: .now, snapshot: snapshot),
+            SnapshotEntry(date: midnight, snapshot: snapshot),
+        ], policy: .atEnd))
     }
 }
 
-struct HabitStreakWidgetView: View {
-    let entry: HabitStreakEntry
-    @Environment(\.widgetFamily) private var family
+// MARK: - Shared pieces
 
-    private var accent: Color { Color(hex: entry.accentHex) }
+private struct WidgetRing<Label: View>: View {
+    let progress: Double
+    let color: Color
+    @ViewBuilder let label: Label
 
     var body: some View {
         ZStack {
-            ContainerRelativeShape()
-                .fill(accent.opacity(0.08))
-
-            switch family {
-            case .systemSmall:
-                smallLayout
-            default:
-                mediumLayout
-            }
+            Circle().stroke(color.opacity(0.18), lineWidth: 6)
+            Circle()
+                .trim(from: 0, to: progress)
+                .stroke(color, style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            label
         }
     }
+}
 
-    // Small: ring + streak count
-    private var smallLayout: some View {
-        VStack(spacing: 6) {
-            ZStack {
-                Circle()
-                    .stroke(accent.opacity(0.2), lineWidth: 6)
-                Circle()
-                    .trim(from: 0, to: entry.isCompletedToday ? 1.0 : 0.6)
-                    .stroke(accent, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
+private struct WidgetEmpty: View {
+    let icon: String
+    let text: String
+    let color: Color
 
-                VStack(spacing: 1) {
-                    Text("\(entry.streak)")
-                        .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(accent)
-                    Text("days")
-                        .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: 72, height: 72)
-
-            Text(entry.habitName)
-                .font(.system(size: 11, weight: .semibold))
-                .lineLimit(1)
-                .foregroundStyle(.primary)
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon).font(.system(size: 22)).foregroundStyle(color)
+            Text(text)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
         }
-        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
 
-    // Medium: icon + name + streak + check indicator
-    private var mediumLayout: some View {
-        HStack(spacing: 16) {
-            // Ring
-            ZStack {
-                Circle()
-                    .stroke(accent.opacity(0.15), lineWidth: 7)
-                Circle()
-                    .trim(from: 0, to: entry.isCompletedToday ? 1.0 : 0.65)
-                    .stroke(accent, style: StrokeStyle(lineWidth: 7, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                VStack(spacing: 1) {
-                    Text("\(entry.streak)")
-                        .font(.system(size: 26, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(accent)
-                    Text("days")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
+// MARK: - 1. Habit streak
+
+struct HabitStreakWidgetView: View {
+    let entry: SnapshotEntry
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View {
+        if let habit = entry.snapshot.habit {
+            let color = Color(hex: habit.colorHex)
+            let done = entry.snapshot.habitDone(on: entry.date)
+            let ring = WidgetRing(progress: done ? 1 : 0, color: color) {
+                VStack(spacing: 0) {
+                    Text("\(habit.streak)")
+                        .font(.system(size: 24, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(color)
+                    Text("streak").font(.system(size: 9)).foregroundStyle(.secondary)
                 }
             }
-            .frame(width: 80, height: 80)
+            .frame(width: 74, height: 74)
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("🔥 Streak")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                Text(entry.habitName)
-                    .font(.system(size: 17, weight: .bold, design: .rounded))
-                    .lineLimit(2)
-                HStack(spacing: 4) {
-                    Image(systemName: entry.isCompletedToday ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(entry.isCompletedToday ? Color.green : Color.secondary)
-                        .font(.system(size: 14))
-                    Text(entry.isCompletedToday ? "Done today!" : "Tap to log today")
-                        .font(.system(size: 12))
-                        .foregroundStyle(entry.isCompletedToday ? Color.green : Color.secondary)
+            if family == .systemSmall {
+                VStack(spacing: 8) {
+                    ring
+                    Text(habit.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                }
+            } else {
+                HStack(spacing: 16) {
+                    ring
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(habit.name)
+                            .font(.system(size: 17, weight: .bold, design: .rounded))
+                            .lineLimit(2)
+                        Label(done ? "Done today" : "Not done yet today",
+                              systemImage: done ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 12))
+                            .foregroundStyle(done ? .green : .secondary)
+                    }
+                    Spacer(minLength: 0)
                 }
             }
-
-            Spacer()
+        } else {
+            WidgetEmpty(icon: "flame", text: "Add a habit to see its streak", color: ChronicleColors.habits)
         }
-        .padding(16)
     }
 }
 
 struct HabitStreakWidget: Widget {
-    static let kind = "com.chronicle.HabitStreakWidget"
-
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: Self.kind, provider: HabitStreakProvider()) { entry in
+        StaticConfiguration(kind: "com.chronicle.HabitStreakWidget", provider: SnapshotProvider()) { entry in
             HabitStreakWidgetView(entry: entry)
                 .containerBackground(.fill.tertiary, for: .widget)
+                .widgetURL(URL(string: "chronicle://habits"))
         }
         .configurationDisplayName("Habit Streak")
-        .description("Track your longest active habit streak at a glance.")
+        .description("Your longest active habit streak.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
 
-// ============================================================
-// MARK: 2. Reading Progress Widget
-// ============================================================
-
-struct ReadingProgressEntry: TimelineEntry {
-    let date: Date
-    let bookTitle: String
-    let author: String
-    let pagesRead: Int
-    let totalPages: Int
-    let progressFraction: Double
-}
-
-struct ReadingProgressProvider: TimelineProvider {
-
-    func placeholder(in context: Context) -> ReadingProgressEntry {
-        ReadingProgressEntry(date: .now, bookTitle: "Project Hail Mary",
-                             author: "Andy Weir", pagesRead: 220, totalPages: 476,
-                             progressFraction: 220.0/476.0)
-    }
-
-    func getSnapshot(in context: Context, completion: @escaping (ReadingProgressEntry) -> Void) {
-        completion(placeholder(in: context))
-    }
-
-    func getTimeline(in context: Context, completion: @escaping (Timeline<ReadingProgressEntry>) -> Void) {
-        // TODO: Fetch currently-reading book from SwiftData App Group container
-        let entry = placeholder(in: context)
-        let refresh = Calendar.current.date(byAdding: .hour, value: 1, to: .now)!
-        completion(Timeline(entries: [entry], policy: .after(refresh)))
-    }
-}
+// MARK: - 2. Reading progress
 
 struct ReadingProgressWidgetView: View {
-    let entry: ReadingProgressEntry
-
-    private let accent = Color(hex: "#F59E0B")
+    let entry: SnapshotEntry
 
     var body: some View {
-        HStack(spacing: 14) {
-            // Progress ring
-            ZStack {
-                Circle()
-                    .stroke(accent.opacity(0.15), lineWidth: 6)
-                Circle()
-                    .trim(from: 0, to: entry.progressFraction)
-                    .stroke(accent, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Text("\(Int(entry.progressFraction * 100))%")
-                    .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(accent)
+        if let book = entry.snapshot.book {
+            HStack(spacing: 14) {
+                if let total = book.totalPages, total > 0 {
+                    let fraction = min(1, Double(book.currentPage) / Double(total))
+                    WidgetRing(progress: fraction, color: ChronicleColors.books) {
+                        Text("\(Int(fraction * 100))%")
+                            .font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(ChronicleColors.books)
+                    }
+                    .frame(width: 66, height: 66)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Reading now").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    Text(book.title).font(.system(size: 15, weight: .bold, design: .rounded)).lineLimit(2)
+                    Text(book.author).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(book.totalPages.map { "\(book.currentPage) / \($0) pages" } ?? "Page \(book.currentPage)")
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        .foregroundStyle(ChronicleColors.books)
+                }
+                Spacer(minLength: 0)
             }
-            .frame(width: 64, height: 64)
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Reading Now")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                Text(entry.bookTitle)
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .lineLimit(2)
-                Text(entry.author)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Text("\(entry.pagesRead) / \(entry.totalPages) pages")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(accent)
-            }
-
-            Spacer(minLength: 0)
+        } else {
+            WidgetEmpty(icon: "book", text: "Mark a book as reading to follow it here", color: ChronicleColors.books)
         }
-        .padding(16)
-        .containerBackground(Color(hex: "#F59E0B").opacity(0.06), for: .widget)
     }
 }
 
 struct ReadingProgressWidget: Widget {
-    static let kind = "com.chronicle.ReadingProgressWidget"
-
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: Self.kind, provider: ReadingProgressProvider()) { entry in
+        StaticConfiguration(kind: "com.chronicle.ReadingProgressWidget", provider: SnapshotProvider()) { entry in
             ReadingProgressWidgetView(entry: entry)
+                .containerBackground(.fill.tertiary, for: .widget)
+                .widgetURL(URL(string: "chronicle://books"))
         }
         .configurationDisplayName("Reading Progress")
-        .description("See how far you've gotten in your current book.")
+        .description("How far you are in your current book.")
         .supportedFamilies([.systemMedium])
     }
 }
 
-// ============================================================
-// MARK: 3. Focus Timer Widget
-// ============================================================
+// MARK: - 3. Focus sessions today
 
-struct FocusTimerEntry: TimelineEntry {
-    let date: Date
-    let isActive: Bool
-    let minutesRemaining: Int
-    let sessionType: String
-    let completedToday: Int
-}
-
-struct FocusTimerProvider: TimelineProvider {
-
-    func placeholder(in context: Context) -> FocusTimerEntry {
-        FocusTimerEntry(date: .now, isActive: false, minutesRemaining: 25,
-                        sessionType: "Deep Work", completedToday: 3)
-    }
-
-    func getSnapshot(in context: Context, completion: @escaping (FocusTimerEntry) -> Void) {
-        completion(placeholder(in: context))
-    }
-
-    func getTimeline(in context: Context, completion: @escaping (Timeline<FocusTimerEntry>) -> Void) {
-        // TODO: Read from shared UserDefaults (App Group) for live timer state
-        let entry = placeholder(in: context)
-        completion(Timeline(entries: [entry], policy: .atEnd))
-    }
-}
-
-struct FocusTimerWidgetView: View {
-    let entry: FocusTimerEntry
-
-    private let accent = Color(hex: "#F97316")
+struct FocusTodayWidgetView: View {
+    let entry: SnapshotEntry
 
     var body: some View {
-        VStack(spacing: 6) {
-            Image(systemName: entry.isActive ? "timer" : "timer")
-                .font(.system(size: 20))
-                .foregroundStyle(accent)
-
-            if entry.isActive {
-                Text("\(entry.minutesRemaining)m")
-                    .font(.system(size: 28, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(accent)
-                Text("remaining")
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("\(entry.completedToday)")
-                    .font(.system(size: 28, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(accent)
-                Text("sessions today")
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
+        let count = entry.snapshot.focusCount(on: entry.date)
+        VStack(spacing: 4) {
+            Image(systemName: "timer").font(.system(size: 20)).foregroundStyle(ChronicleColors.focus)
+            Text("\(count)")
+                .font(.system(size: 34, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(ChronicleColors.focus)
+            Text(count == 1 ? "session today" : "sessions today")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
         }
-        .padding(12)
-        .containerBackground(accent.opacity(0.08), for: .widget)
     }
 }
 
-struct FocusTimerWidget: Widget {
-    static let kind = "com.chronicle.FocusTimerWidget"
-
+struct FocusTodayWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: Self.kind, provider: FocusTimerProvider()) { entry in
-            FocusTimerWidgetView(entry: entry)
+        StaticConfiguration(kind: "com.chronicle.FocusTimerWidget", provider: SnapshotProvider()) { entry in
+            FocusTodayWidgetView(entry: entry)
+                .containerBackground(.fill.tertiary, for: .widget)
+                .widgetURL(URL(string: "chronicle://focus"))
         }
-        .configurationDisplayName("Focus Timer")
-        .description("See your active focus session or today's session count.")
+        .configurationDisplayName("Focus Today")
+        .description("The focus sessions you finished today.")
         .supportedFamilies([.systemSmall])
     }
 }
 
-// ============================================================
-// MARK: 4. Timeline Today Widget
-// ============================================================
-
-struct TimelineTodayEntry: TimelineEntry {
-    let date: Date
-    let events: [(icon: String, title: String, moduleColor: String)]
-}
-
-struct TimelineTodayProvider: TimelineProvider {
-
-    func placeholder(in context: Context) -> TimelineTodayEntry {
-        TimelineTodayEntry(date: .now, events: [
-            (icon: "book.fill", title: "Finished Chapter 12",   moduleColor: "#F59E0B"),
-            (icon: "flame.fill", title: "Morning Run ✓",         moduleColor: "#8B5CF6"),
-            (icon: "pencil",    title: "Daily Journal entry",   moduleColor: "#10B981"),
-            (icon: "timer",     title: "2hr Deep Work session", moduleColor: "#F97316"),
-        ])
-    }
-
-    func getSnapshot(in context: Context, completion: @escaping (TimelineTodayEntry) -> Void) {
-        completion(placeholder(in: context))
-    }
-
-    func getTimeline(in context: Context, completion: @escaping (Timeline<TimelineTodayEntry>) -> Void) {
-        // TODO: Fetch today's TimelineEvent objects from SwiftData App Group
-        let entry = placeholder(in: context)
-        let refresh = Calendar.current.date(byAdding: .hour, value: 1, to: .now)!
-        completion(Timeline(entries: [entry], policy: .after(refresh)))
-    }
-}
+// MARK: - 4. Today's timeline
 
 struct TimelineTodayWidgetView: View {
-    let entry: TimelineTodayEntry
+    let entry: SnapshotEntry
+    @Environment(\.widgetFamily) private var family
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Header
+        let events = entry.snapshot.events(on: entry.date).prefix(family == .systemLarge ? 8 : 3)
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Today")
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                Text("Today").font(.system(size: 15, weight: .bold, design: .rounded))
                 Spacer()
-                Text(entry.date, style: .date)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                Text(entry.date, format: .dateTime.day().month())
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
             }
-            .padding(.bottom, 10)
-
-            // Events
-            if entry.events.isEmpty {
-                Text("Nothing logged yet today.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.tertiary)
-            } else {
-                ForEach(Array(entry.events.prefix(4).enumerated()), id: \.offset) { _, event in
-                    HStack(spacing: 8) {
-                        Image(systemName: event.icon)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color(hex: event.moduleColor))
-                            .frame(width: 18)
-                        Text(event.title)
-                            .font(.system(size: 12, weight: .medium))
-                            .lineLimit(1)
-                        Spacer()
-                    }
-                    .padding(.vertical, 4)
+            if events.isEmpty {
+                Text("Nothing logged yet.").font(.system(size: 13)).foregroundStyle(.secondary)
+            }
+            ForEach(Array(events.enumerated()), id: \.offset) { _, event in
+                HStack(spacing: 8) {
+                    Image(systemName: event.icon)
+                        .font(.system(size: 12))
+                        .foregroundStyle(ChronicleColors.module(for: event.moduleID))
+                        .frame(width: 18)
+                    Text(event.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    Spacer(minLength: 0)
                 }
             }
-
             Spacer(minLength: 0)
         }
-        .padding(16)
-        .containerBackground(Color(uiColor: .secondarySystemBackground), for: .widget)
     }
 }
 
 struct TimelineTodayWidget: Widget {
-    static let kind = "com.chronicle.TimelineTodayWidget"
-
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: Self.kind, provider: TimelineTodayProvider()) { entry in
+        StaticConfiguration(kind: "com.chronicle.TimelineTodayWidget", provider: SnapshotProvider()) { entry in
             TimelineTodayWidgetView(entry: entry)
+                .containerBackground(.fill.tertiary, for: .widget)
+                .widgetURL(URL(string: "chronicle://timeline"))
         }
         .configurationDisplayName("Today's Timeline")
-        .description("A snapshot of everything you've logged today.")
-        .supportedFamilies([.systemLarge, .systemMedium])
+        .description("What you've logged today. Private entries are left out.")
+        .supportedFamilies([.systemMedium, .systemLarge])
     }
 }
-
-// ============================================================
-// MARK: - Widget Bundle
-// ============================================================
 
 @main
 struct ChronicleWidgetBundle: WidgetBundle {
     var body: some Widget {
         HabitStreakWidget()
         ReadingProgressWidget()
-        FocusTimerWidget()
+        FocusTodayWidget()
         TimelineTodayWidget()
+        FocusLiveActivityWidget()
     }
 }

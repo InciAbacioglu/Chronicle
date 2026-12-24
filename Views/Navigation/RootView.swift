@@ -4,7 +4,9 @@ import SwiftUI
 struct RootView: View {
 
     @Environment(AppState.self) private var appState
-    @State private var router = AppRouter()
+    @Environment(AppRouter.self) private var router
+    @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showCapture = false
 
     var body: some View {
@@ -26,13 +28,32 @@ struct RootView: View {
         .animation(ChronicleAnimations.springLarge, value: appState.isAuthenticated)
         .animation(ChronicleAnimations.springLarge, value: appState.isLocked)
         .animation(ChronicleAnimations.springLarge, value: appState.hasCompletedOnboarding)
-        .environment(router)
-        .onOpenURL { url in
-            router.handle(deepLink: url)
+        .overlay {
+            // Keeps the app switcher picture from showing private content.
+            if appState.biometricLockEnabled && scenePhase != .active && !appState.isLocked {
+                Rectangle().fill(.regularMaterial).ignoresSafeArea()
+            }
+        }
+        .onOpenURL { router.handle(deepLink: $0, appState: appState) }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            switch phase {
+            case .active:
+                XPService.shared.appState = appState
+                Persistence.refresh(context: context)
+                router.consumePendingLink(appState: appState)
+            case .background:
+                if appState.biometricLockEnabled {
+                    showCapture = false
+                    appState.isLocked = true
+                }
+                WidgetSnapshotWriter.write(context: context)
+            default:
+                break
+            }
         }
         .sheet(isPresented: $showCapture) {
             CaptureSheetView()
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.fraction(0.62), .large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(ChronicleSpacing.largeRadius)
         }
@@ -47,21 +68,27 @@ struct RootView: View {
             // Tab content
             TabView(selection: $bindableState.selectedTab) {
                 TimelineView()
+                    .toolbar(.hidden, for: .tabBar)
                     .tag(AppState.Tab.timeline)
 
                 LibraryView()
+                    .toolbar(.hidden, for: .tabBar)
                     .tag(AppState.Tab.library)
 
-                Color.clear   // placeholder for FAB slot
-                    .tag(AppState.Tab.capture)
-
-                SocialView()
-                    .tag(AppState.Tab.social)
+                if Features.social {
+                    SocialView()
+                        .toolbar(.hidden, for: .tabBar)
+                        .tag(AppState.Tab.social)
+                } else {
+                    NavigationStack { InsightsView() }
+                        .toolbar(.hidden, for: .tabBar)
+                        .tag(AppState.Tab.insights)
+                }
 
                 MeView()
+                    .toolbar(.hidden, for: .tabBar)
                     .tag(AppState.Tab.me)
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))  // custom tab bar handles display
 
             // Custom floating tab bar
             VStack(spacing: 0) {
@@ -73,8 +100,8 @@ struct RootView: View {
                 .padding(.bottom, 20)
             }
             .ignoresSafeArea(edges: .bottom)
+            .ignoresSafeArea(.keyboard)
         }
-        .ignoresSafeArea(edges: .bottom)
         .levelUpOverlay(level: appState.levelUpValue, isPresented: Bindable(appState).showLevelUp)
     }
 }

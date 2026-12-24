@@ -19,6 +19,7 @@ final class BookDetailViewModel {
     var sessionStartPage: String = ""
     var sessionEndPage: String = ""
     var sessionNotes: String = ""
+    var sessionMinutes: String = ""
 
     // Note inputs
     var noteContent: String = ""
@@ -35,23 +36,37 @@ final class BookDetailViewModel {
     // MARK: - Session logging
     var isSessionValid: Bool {
         guard let s = Int(sessionStartPage), let e = Int(sessionEndPage) else { return false }
-        return e > s
+        return s >= 0 && e > s && e <= (book.pageCount ?? .max)
+    }
+
+    func openSessionSheet() {
+        sessionStartPage = String(book.currentPage)
+        sessionEndPage = ""
+        sessionMinutes = ""
+        showSessionSheet = true
     }
 
     func logSession(context: ModelContext) throws {
-        guard let start = Int(sessionStartPage), let end = Int(sessionEndPage), end > start else { return }
+        guard isSessionValid, let start = Int(sessionStartPage), let end = Int(sessionEndPage) else { return }
 
         let session      = ReadingSession(bookID: book.id, startPage: start, endPage: end)
         session.notes    = sessionNotes.isBlank ? nil : sessionNotes
-        session.endedAt  = .now
-        context.insert(session)
+        // The time is optional. Without it there is no reading speed to work out.
+        if let minutes = Int(sessionMinutes), minutes > 0 {
+            session.endedAt   = .now
+            session.startedAt = Date.now.addingTimeInterval(TimeInterval(-minutes * 60))
+        }
+        book.sessions.append(session)
 
         // Update current page
         book.currentPage = max(book.currentPage, end)
         book.updatedAt   = .now
 
         // Auto-mark as reading if not already
-        if book.readingStatus == .wantToRead { book.readingStatus = .reading }
+        if book.readingStatus == .wantToRead {
+            book.readingStatus = .reading
+            if book.startedAt == nil { book.startedAt = .now }
+        }
 
         // Post timeline event
         let event = TimelineEvent(
@@ -77,6 +92,20 @@ final class BookDetailViewModel {
             XPService.shared.award(.readingSession, to: profile, context: context)
         }
         DailyQuestService.shared.trackProgress(type: "read_pages", by: end - start, context: context)
+
+        // Reaching the last page finishes the book.
+        if let pages = book.pageCount, book.currentPage >= pages, book.readingStatus == .reading {
+            try setStatus(.read, context: context)
+        }
+    }
+
+    // MARK: - Status and removal
+    func setStatus(_ status: ReadingStatus, context: ModelContext) throws {
+        try BooksViewModel().updateStatus(book, to: status, context: context)
+    }
+
+    func delete(context: ModelContext) throws {
+        try BooksViewModel().delete(book, context: context)
     }
 
     // MARK: - Note adding
@@ -89,7 +118,7 @@ final class BookDetailViewModel {
             type:    noteType,
             page:    Int(notePage)
         )
-        context.insert(note)
+        book.notes.append(note)
         try context.save()
 
         notes = book.notes.sorted { $0.createdAt > $1.createdAt }
@@ -100,6 +129,8 @@ final class BookDetailViewModel {
 
     // MARK: - Rating
     func submitRating(context: ModelContext) throws {
+        guard pendingRating > 0 else { return }
+        let isFirstRating = book.rating == nil
         book.rating    = pendingRating
         book.updatedAt = .now
 
@@ -110,11 +141,11 @@ final class BookDetailViewModel {
             title: "Rated “\(book.title)”",
             subtitle: "\(String(format: "%.1f", pendingRating)) ★"
         )
-        context.insert(event)
+        if isFirstRating { context.insert(event) }
         try context.save()
         ChronicleAnimations.notification(.success)
 
-        if let profile = try? context.fetch(FetchDescriptor<UserProfile>()).first {
+        if isFirstRating, let profile = context.userProfile {
             XPService.shared.award(.bookRated, to: profile, context: context)
         }
     }

@@ -55,6 +55,9 @@ struct AchievementDefinition: Identifiable {
         case books, entertainment, journal, habits, goals, focus, social, streak, level
     }
 
+    /// Achievements people can actually earn in this build.
+    static var available: [AchievementDefinition] { all.filter { Features.social || $0.category != .social } }
+
     static let all: [AchievementDefinition] = [
         .init(id: "first_book",       title: "First Chapter",   description: "Add your first book",        icon: "book.fill",         xpReward: 50,  category: .books),
         .init(id: "bookworm",         title: "Bookworm",        description: "Read 10 books",              icon: "books.vertical.fill", xpReward: 200, category: .books),

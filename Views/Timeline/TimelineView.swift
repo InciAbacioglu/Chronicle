@@ -7,22 +7,33 @@ struct TimelineView: View {
     @Query(sort: \TimelineEvent.date, order: .reverse)
     private var allEvents: [TimelineEvent]
 
-    @State private var viewMode: ViewMode = .day
-    @State private var selectedDate: Date = .now
+    @State private var viewMode: ViewMode = .all
     @State private var isLoading: Bool = false
     @State private var showFilter = false
     @State private var activeModuleFilters: Set<String> = []   // empty = show all
     @Environment(AppState.self) private var appState
-    @Environment(\.router) private var router
+    @Environment(\.modelContext) private var context
+    @AppStorage("chronicle.hidePrivateFromTimeline") private var hidePrivate = true
 
     enum ViewMode: String, CaseIterable {
-        case day = "Day", week = "Week", month = "Month", year = "Year"
+        case all = "All Time", day = "Today", week = "This Week", month = "This Month", year = "This Year"
+
+        func contains(_ date: Date) -> Bool {
+            let cal = Calendar.current
+            switch self {
+            case .all:   return true
+            case .day:   return cal.isDateInToday(date)
+            case .week:  return cal.isDate(date, equalTo: .now, toGranularity: .weekOfYear)
+            case .month: return cal.isDate(date, equalTo: .now, toGranularity: .month)
+            case .year:  return cal.isDate(date, equalTo: .now, toGranularity: .year)
+            }
+        }
     }
 
     private var hasActiveFilter: Bool { !activeModuleFilters.isEmpty }
 
     var body: some View {
-        NavigationStack(path: .constant(NavigationPath())) {
+        NavigationStack {
             ZStack {
                 Color(uiColor: .systemGroupedBackground)
                     .ignoresSafeArea()
@@ -52,14 +63,25 @@ struct TimelineView: View {
     // MARK: - Timeline content
     @ViewBuilder
     private var timelineContent: some View {
+        let days = groupedDays
+        if days.isEmpty {
+            ContentUnavailableView("Nothing here", systemImage: "line.3.horizontal.decrease.circle",
+                                   description: Text("Try another period or clear the filter."))
+        }
         ScrollView {
             LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                ForEach(groupedDays, id: \.0) { day, events in
+                ForEach(days, id: \.0) { day, events in
                     Section {
                         VStack(spacing: ChronicleSpacing.s) {
                             ForEach(events) { event in
                                 TimelineEventRow(event: event)
                                     .padding(.horizontal, ChronicleSpacing.pageHorizontal)
+                                    .contextMenu {
+                                        Button("Remove from Timeline", systemImage: "trash", role: .destructive) {
+                                            context.delete(event)
+                                            try? context.save()
+                                        }
+                                    }
                                     .slideIn()
                             }
                         }
@@ -77,11 +99,11 @@ struct TimelineView: View {
     // MARK: - Grouping
     private var groupedDays: [(Date, [TimelineEvent])] {
         let visible = allEvents.filter { event in
-            guard !event.isPrivate else { return false }
+            guard !(event.isPrivate && hidePrivate), viewMode.contains(event.date) else { return false }
             guard !activeModuleFilters.isEmpty else { return true }
             return activeModuleFilters.contains(event.sourceModuleID)
         }
-        let grouped = Dictionary(grouping: visible) { $0.date.startOfDay }
+        let grouped = Dictionary(grouping: visible.prefix(500)) { $0.date.startOfDay }
         return grouped
             .sorted { $0.key > $1.key }
             .map { ($0.key, $0.value.sorted { $0.date > $1.date }) }
@@ -96,12 +118,17 @@ struct TimelineView: View {
                     Button {
                         withAnimation(ChronicleAnimations.spring) { viewMode = mode }
                     } label: {
-                        Label(mode.rawValue, systemImage: mode == viewMode ? "checkmark" : "")
+                        if mode == viewMode {
+                            Label(mode.rawValue, systemImage: "checkmark")
+                        } else {
+                            Text(mode.rawValue)
+                        }
                     }
                 }
             } label: {
                 Image(systemName: "calendar")
                     .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(viewMode == .all ? Color.primary : appState.accentColor)
             }
         }
 
@@ -152,7 +179,6 @@ private struct TimelineDayHeader: View {
 // MARK: - Event Row
 struct TimelineEventRow: View {
     let event: TimelineEvent
-    @State private var isPressed = false
 
     private var moduleColor: Color { ChronicleColors.module(for: event.sourceModuleID) }
 
@@ -205,17 +231,6 @@ struct TimelineEventRow: View {
         .background {
             RoundedRectangle(cornerRadius: ChronicleSpacing.cardRadius, style: .continuous)
                 .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                .overlay {
-                    RoundedRectangle(cornerRadius: ChronicleSpacing.cardRadius, style: .continuous)
-                        .fill(isPressed ? moduleColor.opacity(0.05) : .clear)
-                }
-        }
-        .scaleEffect(isPressed ? 0.98 : 1)
-        .animation(ChronicleAnimations.spring, value: isPressed)
-        .onLongPressGesture(minimumDuration: 0, maximumDistance: 50) {
-        } onPressingChanged: { pressing in
-            isPressed = pressing
-            if pressing { ChronicleAnimations.impact(.light) }
         }
     }
 }

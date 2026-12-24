@@ -20,15 +20,15 @@ final class BiometricService {
         }
     }
 
-    var isAvailable: Bool { biometricType != .none }
+    /// Face ID or Touch ID, with the device passcode as a fallback.
+    var isAvailable: Bool {
+        LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
+    }
 
     func authenticate(reason: String = "Unlock Chronicle") async -> Bool {
-        let context = LAContext()
-        context.localizedFallbackTitle = "Use Passcode"
-
         do {
-            return try await context.evaluatePolicy(
-                .deviceOwnerAuthenticationWithBiometrics,
+            return try await LAContext().evaluatePolicy(
+                .deviceOwnerAuthentication,
                 localizedReason: reason
             )
         } catch {

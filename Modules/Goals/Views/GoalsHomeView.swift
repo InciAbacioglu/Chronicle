@@ -94,23 +94,31 @@ struct GoalsHomeView: View {
             )
         } else {
             VStack(spacing: ChronicleSpacing.s) {
-                ForEach(vm.activeGoals) { goal in
-                    NavigationLink { GoalDetailView(goal: goal, vm: vm) } label: {
-                        GoalCard(goal: goal)
-                    }
-                    .buttonStyle(.plain)
-                    .slideIn()
-                }
+                goalLinks(vm.activeGoals)
 
                 if !vm.completedGoals.isEmpty {
                     Text("Completed").sectionHeader()
                         .padding(.top, ChronicleSpacing.m)
 
-                    ForEach(vm.completedGoals.prefix(3)) { goal in
-                        GoalCard(goal: goal)
-                    }
+                    goalLinks(vm.completedGoals)
+                }
+                let parked = vm.goals.filter { $0.goalStatus == .paused || $0.goalStatus == .failed }
+                if !parked.isEmpty {
+                    Text("Paused").sectionHeader()
+                        .padding(.top, ChronicleSpacing.m)
+                    goalLinks(parked)
                 }
             }
+        }
+    }
+
+    private func goalLinks(_ goals: [Goal]) -> some View {
+        ForEach(goals.prefix(50)) { goal in
+            NavigationLink { GoalDetailView(goal: goal, vm: vm) } label: {
+                GoalCard(goal: goal)
+            }
+            .buttonStyle(.plain)
+            .slideIn()
         }
     }
 }
@@ -208,6 +216,8 @@ struct GoalDetailView: View {
     @Environment(\.modelContext) private var context
     @State private var newMilestone = ""
     @State private var showAddMilestone = false
+    @State private var confirmDelete = false
+    @Environment(\.dismiss) private var dismiss
     private var color: Color { Color(hex: goal.colorHex) }
 
     var body: some View {
@@ -282,11 +292,34 @@ struct GoalDetailView: View {
                 }
                 .padding(.horizontal, ChronicleSpacing.pageHorizontal)
 
+                progressControls
+                    .padding(.horizontal, ChronicleSpacing.pageHorizontal)
+
                 Spacer(minLength: 90)
             }
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Menu {
+                if goal.goalStatus == .active {
+                    Button("Pause", systemImage: "pause.circle") { try? vm.setStatus(.paused, for: goal, context: context) }
+                } else {
+                    Button("Make active", systemImage: "arrow.uturn.backward") { try? vm.setStatus(.active, for: goal, context: context) }
+                }
+                Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+        }
+        .confirmationDialog("Delete this goal?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                dismiss()
+                try? vm.delete(goal, context: context)
+            }
+        } message: {
+            Text("Its milestones will be deleted too.")
+        }
         .alert("New Milestone", isPresented: $showAddMilestone) {
             TextField("Milestone title", text: $newMilestone)
             Button("Add") {
@@ -294,6 +327,35 @@ struct GoalDetailView: View {
                 newMilestone = ""
             }
             Button("Cancel", role: .cancel) { newMilestone = "" }
+        }
+    }
+
+    // MARK: - Progress and completion
+    @ViewBuilder
+    private var progressControls: some View {
+        if goal.goalStatus == .completed {
+            Label("Completed \(goal.completedAt?.relativeLabel ?? "")", systemImage: "checkmark.seal.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.green)
+        } else {
+            VStack(spacing: ChronicleSpacing.l) {
+                if goal.milestones.isEmpty {
+                    VStack(alignment: .leading, spacing: ChronicleSpacing.s) {
+                        Text("Progress").sectionHeader()
+                        Slider(value: Binding(
+                            get: { goal.progressValue },
+                            set: { goal.progressValue = $0 }
+                        ), in: 0...1, step: 0.05) { editing in
+                            if !editing { try? vm.setProgress(goal.progressValue, for: goal, context: context) }
+                        }
+                        .tint(color)
+                        .accessibilityLabel("Progress")
+                    }
+                }
+                PrimaryButton("Mark as Completed") {
+                    withAnimation(ChronicleAnimations.spring) { try? vm.complete(goal, context: context) }
+                }
+            }
         }
     }
 }

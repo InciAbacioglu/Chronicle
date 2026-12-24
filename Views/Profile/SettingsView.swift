@@ -5,7 +5,10 @@ struct SettingsView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
-    @State private var showDeleteConfirmation = false
+    @State private var showEraseConfirmation = false
+    @State private var showImporter = false
+    @State private var errorMessage: String?
+    private let biometrics = BiometricService()
     @State private var exportURL: URL? = nil
     @State private var showShareSheet = false
     @State private var isExporting = false
@@ -23,6 +26,7 @@ struct SettingsView: View {
                         }
                     }
                     .pickerStyle(.menu)
+                    .onChange(of: appState.colorSchemePreference) { appState.savePreferences() }
 
                     // Accent color
                     VStack(alignment: .leading, spacing: ChronicleSpacing.m) {
@@ -60,20 +64,21 @@ struct SettingsView: View {
 
                 // MARK: - Privacy & Security
                 Section("Privacy & Security") {
-                    Toggle(isOn: Bindable(appState).biometricLockEnabled) {
+                    Toggle(isOn: Binding(
+                        get: { appState.biometricLockEnabled },
+                        set: { setLock($0) }
+                    )) {
                         Label {
-                            Text("Biometric Lock")
+                            Text("Lock with \(biometrics.biometricLabel)")
                         } icon: {
-                            Image(systemName: "faceid")
+                            Image(systemName: biometrics.biometricIcon)
                                 .foregroundStyle(appState.accentColor)
                         }
                     }
-                    .onChange(of: appState.biometricLockEnabled) {
-                        appState.savePreferences()
-                    }
+                    .disabled(!biometrics.isAvailable && !appState.biometricLockEnabled)
 
                     NavigationLink {
-                        PrivacySettingsPlaceholder()
+                        PrivacySettingsView()
                     } label: {
                         Label {
                             Text("Privacy Controls")
@@ -92,7 +97,7 @@ struct SettingsView: View {
                 // MARK: - Modules
                 Section("Modules") {
                     NavigationLink {
-                        ModuleSettingsPlaceholder()
+                        ModuleSettingsView()
                     } label: {
                         Label {
                             Text("Manage Modules")
@@ -110,7 +115,7 @@ struct SettingsView: View {
                     } label: {
                         HStack {
                             Label {
-                                Text("Export My Data")
+                                Text("Back Up My Data")
                             } icon: {
                                 Image(systemName: "square.and.arrow.up.fill")
                                     .foregroundStyle(appState.accentColor)
@@ -134,25 +139,16 @@ struct SettingsView: View {
                     }
                 }
 
-                // MARK: - Account
-                Section("Account") {
-                    Button {
-                        // Sign out
-                        withAnimation(ChronicleAnimations.springLarge) {
-                            appState.isAuthenticated = false
-                            appState.currentUserID   = nil
-                        }
-                        dismiss()
-                    } label: {
-                        Label("Sign Out", systemImage: "rectangle.portrait.and.arrow.right")
-                            .foregroundStyle(.orange)
+                Section {
+                    Button { showImporter = true } label: {
+                        Label("Restore a Backup", systemImage: "square.and.arrow.down.fill")
                     }
-
-                    Button(role: .destructive) {
-                        showDeleteConfirmation = true
-                    } label: {
-                        Label("Delete Account", systemImage: "trash.fill")
+                    Button(role: .destructive) { showEraseConfirmation = true } label: {
+                        Label("Erase All Data", systemImage: "trash.fill")
+                            .foregroundStyle(.red)
                     }
+                } footer: {
+                    Text("Your data is only on this iPhone. Save a backup before you change phones or delete the app.")
                 }
 
                 // MARK: - About
@@ -163,12 +159,12 @@ struct SettingsView: View {
                         Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
                             .foregroundStyle(.secondary)
                     }
-                    Link(destination: URL(string: "https://chronicle.app/privacy")!) {
-                        Label("Privacy Policy", systemImage: "doc.text")
+                    if let url = URL(string: "https://github.com/InciAbacioglu/Chronicle/blob/main/PRIVACY.md") {
+                        Link(destination: url) {
+                            Label("Privacy Policy", systemImage: "doc.text")
+                        }
                     }
-                    Link(destination: URL(string: "https://chronicle.app/terms")!) {
-                        Label("Terms of Service", systemImage: "doc.plaintext")
-                    }
+                    NavigationLink("Data Sources") { DataSourcesView() }
                 }
             }
             .navigationTitle("Settings")
@@ -178,97 +174,144 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .confirmationDialog(
-                "Delete Account",
-                isPresented: $showDeleteConfirmation,
-                titleVisibility: .visible
-            ) {
-                Button("Delete Everything", role: .destructive) {
-                    // TODO: Trigger full account + data deletion flow
-                }
+            .confirmationDialog("Erase everything?", isPresented: $showEraseConfirmation, titleVisibility: .visible) {
+                Button("Erase All Data", role: .destructive) { eraseAll() }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This will permanently delete your account and all data. This cannot be undone.")
+                Text("Every book, entry, habit, goal and note on this iPhone will be deleted. This can't be undone.")
             }
+            .alert("Something went wrong", isPresented: Binding(
+                get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(errorMessage ?? "")
+            }
+            .restoresBackup(isPresented: $showImporter) { dismiss() }
         }
     }
 
-    // MARK: - Data Export
+    // MARK: - Lock
+    private func setLock(_ on: Bool) {
+        // Ask first, so nobody locks themselves out or turns the lock off for someone else.
+        Task {
+            guard await biometrics.authenticate(reason: on ? "Turn on the lock" : "Turn off the lock") else { return }
+            appState.biometricLockEnabled = on
+            appState.savePreferences()
+        }
+    }
+
+    // MARK: - Erase
+    private func eraseAll() {
+        do {
+            try Persistence.eraseAll(context: context)
+            Task { await HabitNotificationService.shared.cancelAll() }
+            dismiss()
+            appState.reset()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Backup
     private func exportData() async {
         isExporting = true
         defer { isExporting = false }
-
-        // Fetch all major data types
-        let books        = (try? context.fetch(FetchDescriptor<Book>())) ?? []
-        let media        = (try? context.fetch(FetchDescriptor<MediaItem>())) ?? []
-        let entries      = (try? context.fetch(FetchDescriptor<JournalEntry>())) ?? []
-        let habits       = (try? context.fetch(FetchDescriptor<Habit>())) ?? []
-        let goals        = (try? context.fetch(FetchDescriptor<Goal>())) ?? []
-        let focusSess    = (try? context.fetch(FetchDescriptor<FocusSession>())) ?? []
-        let brainItems   = (try? context.fetch(FetchDescriptor<BrainItem>())) ?? []
-
-        let iso = ISO8601DateFormatter()
-        // Helper: JSONSerialization can't handle Swift optionals — convert nil to NSNull
-        func jsonValue<T>(_ optional: T?) -> Any { optional.map { $0 as Any } ?? NSNull() }
-
-        let payload: [String: Any] = [
-            "exportedAt": iso.string(from: .now),
-            "app": "Chronicle",
-            "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0",
-            "books": books.map { b -> [String: Any] in [
-                "title": b.title,
-                "authors": b.authors,
-                "status": b.status,
-                "currentPage": b.currentPage,
-                "pageCount": jsonValue(b.pageCount),
-                "rating": jsonValue(b.rating),
-                "startedAt": jsonValue(b.startedAt.map { iso.string(from: $0) }),
-                "finishedAt": jsonValue(b.finishedAt.map { iso.string(from: $0) })
-            ] },
-            "media": media.map { m -> [String: Any] in [
-                "title": m.title,
-                "type": m.type,
-                "status": m.status,
-                "rating": jsonValue(m.rating)
-            ] },
-            "journal": entries.map { e -> [String: Any] in [
-                "date": iso.string(from: e.date),
-                "mood": jsonValue(e.mood),
-                "wordCount": e.wordCount,
-                "isPrivate": e.isPrivate
-            ] },
-            "habits": habits.map { h -> [String: Any] in [
-                "name": h.name,
-                "streak": h.streak,
-                "totalCompletions": h.totalCompletions
-            ] },
-            "goals": goals.map { g -> [String: Any] in [
-                "title": g.title,
-                "status": g.status,
-                "progressValue": g.progressValue
-            ] },
-            "focus": focusSess.map { f -> [String: Any] in [
-                "plannedDuration": f.plannedDuration,
-                "actualDuration": f.actualDuration,
-                "wasCompleted": f.wasCompleted,
-                "startedAt": iso.string(from: f.startedAt)
-            ] },
-            "brain": brainItems.map { b -> [String: Any] in [
-                "title": b.title,
-                "type": b.type,
-                "isPinned": b.isPinned
-            ] }
-        ]
-
-        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) else { return }
-
-        let fileName = "Chronicle_Export_\(iso.string(from: .now).prefix(10)).json"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
-        try? data.write(to: url)
-
-        await MainActor.run {
-            exportURL    = url
+        do {
+            exportURL = try BackupService.writeFile(context: context)
             showShareSheet = true
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Restoring a backup
+extension View {
+    func restoresBackup(isPresented: Binding<Bool>, onRestored: @escaping () -> Void) -> some View {
+        modifier(RestoreBackupModifier(isPresented: isPresented, onRestored: onRestored))
+    }
+}
+
+private struct RestoreBackupModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let onRestored: () -> Void
+    @Environment(\.modelContext) private var context
+    @State private var pending: BackupService.Backup?
+    @State private var errorMessage: String?
+
+    func body(content: Content) -> some View {
+        content
+            .fileImporter(isPresented: $isPresented, allowedContentTypes: [.json]) { result in
+                do {
+                    let url = try result.get()
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    let backup = try BackupService.read(Data(contentsOf: url))
+                    // Nothing to lose on a fresh install, so there is nothing to ask.
+                    if context.userProfile == nil { restore(backup) } else { pending = backup }
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
+            .alert("Replace everything?", isPresented: Binding(
+                get: { pending != nil }, set: { if !$0 { pending = nil } }
+            ), presenting: pending) { backup in
+                Button("Replace", role: .destructive) { restore(backup) }
+                Button("Cancel", role: .cancel) {}
+            } message: { backup in
+                Text("Everything in the app now will be replaced by the backup from \(backup.exportedAt.formatted(date: .abbreviated, time: .shortened)).")
+            }
+            .alert("Couldn't restore", isPresented: Binding(
+                get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(errorMessage ?? "")
+            }
+    }
+
+    private func restore(_ backup: BackupService.Backup) {
+        do {
+            try BackupService.restore(backup, context: context)
+            Task {
+                await HabitNotificationService.shared.cancelAll()
+                let habits = (try? context.fetch(FetchDescriptor<Habit>())) ?? []
+                await HabitNotificationService.shared.scheduleAll(habits: habits)
+            }
+            onRestored()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - Where search results come from
+private struct DataSourcesView: View {
+    var body: some View {
+        List {
+            Section {
+                source("Open Library", "Books", "https://openlibrary.org")
+                source("TVmaze", "Series (CC BY-SA)", "https://www.tvmaze.com")
+                source("Wikipedia", "Films (CC BY-SA)", "https://en.wikipedia.org")
+                source("AniList", "Anime", "https://anilist.co")
+                if TMDBService.shared.isConfigured {
+                    source("TMDB", "Films and series", "https://www.themoviedb.org")
+                }
+            } footer: {
+                Text(TMDBService.shared.isConfigured
+                     ? "Only the words you search for are sent. This product uses the TMDB API but is not endorsed or certified by TMDB."
+                     : "Only the words you search for are sent.")
+            }
+        }
+        .navigationTitle("Data Sources")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder
+    private func source(_ name: String, _ what: String, _ address: String) -> some View {
+        if let url = URL(string: address) {
+            Link(destination: url) { LabeledContent(name, value: what) }
         }
     }
 }
@@ -314,12 +357,11 @@ private struct NotificationPermissionRow: View {
     }
 }
 
-// MARK: - Real Privacy Settings
-struct PrivacySettingsPlaceholder: View {
+// MARK: - Privacy Settings
+struct PrivacySettingsView: View {
     @Environment(AppState.self) private var appState
-    @AppStorage("chronicle.defaultJournalPrivate")    private var defaultPrivate: Bool   = false
+    @AppStorage(JournalViewModel.privateByDefaultKey) private var defaultPrivate: Bool   = false
     @AppStorage("chronicle.hidePrivateFromTimeline")  private var hideFromTimeline: Bool = true
-    @AppStorage("chronicle.analyticsEnabled")         private var analyticsEnabled: Bool = true
 
     var body: some View {
         List {
@@ -355,115 +397,45 @@ struct PrivacySettingsPlaceholder: View {
                 Text("Journal Privacy")
             }
 
-            Section {
-                Toggle(isOn: $analyticsEnabled) {
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("In-app analytics")
-                            Text("Anonymous usage data helps improve Chronicle. No personal data is shared.")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        }
-                    } icon: {
-                        Image(systemName: "chart.bar.fill")
-                            .foregroundStyle(appState.accentColor)
-                    }
-                }
-            } header: {
-                Text("App Analytics")
-            } footer: {
-                Text("All your personal data stays on your device and in your private iCloud. Chronicle never sells or shares your data.")
+            Section("Your data") {
+                Label("Everything is stored on this iPhone. There is no account and no server.", systemImage: "iphone")
+                Label("Chronicle collects no usage data.", systemImage: "chart.bar.xaxis")
+                Label("When you search for a book, film or series, only the search words are sent.", systemImage: "magnifyingglass")
             }
-
-            Section("Data Storage") {
-                Label {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Local + iCloud")
-                        Text("All data is stored on-device via SwiftData and synced privately through iCloud.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    }
-                } icon: {
-                    Image(systemName: "icloud.fill")
-                        .foregroundStyle(.blue)
-                }
-
-                Label {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("End-to-end encryption (future)")
-                        Text("Direct messages will be encrypted end-to-end when Firebase is enabled.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    }
-                } icon: {
-                    Image(systemName: "lock.shield.fill")
-                        .foregroundStyle(.green)
-                }
-            }
+            .font(.system(size: 14))
         }
         .navigationTitle("Privacy Controls")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
 
-// MARK: - Real Module Settings
-struct ModuleSettingsPlaceholder: View {
+// MARK: - Module Settings
+struct ModuleSettingsView: View {
     @Environment(AppState.self) private var appState
-    @Environment(\.moduleRegistry) private var registry
 
     var body: some View {
         List {
             Section {
-                ForEach(registry.modules, id: \.isEnabled) { module in
-                    ModuleToggleRow(module: module)
+                ForEach(LibrarySegment.allCases) { segment in
+                    let isOn = appState.enabledSegments.contains(segment)
+                    Toggle(isOn: Binding(
+                        get: { isOn },
+                        set: { appState.setModule(segment, enabled: $0) }
+                    )) {
+                        Label {
+                            Text(segment.label)
+                        } icon: {
+                            Image(systemName: segment.icon).foregroundStyle(segment.color)
+                        }
+                    }
+                    .disabled(isOn && appState.enabledSegments.count == 1)
                 }
-            } header: {
-                Text("Feature Modules")
             } footer: {
-                Text("Disabled modules are hidden from the Library and Capture sheet.")
+                Text("A module you turn off disappears from the Library and the Capture sheet. Its data is kept.")
             }
         }
         .navigationTitle("Modules")
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-private struct ModuleToggleRow: View {
-    let module: any ChronicleModule
-    @Environment(AppState.self) private var appState
-    @State private var isEnabled: Bool
-
-    init(module: any ChronicleModule) {
-        self.module = module
-        _isEnabled = State(initialValue: module.isEnabled)
-    }
-
-    var body: some View {
-        let modType = type(of: module)
-        Toggle(isOn: $isEnabled) {
-            Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(modType.displayName)
-                        .font(.system(size: 15, weight: .medium))
-                    Text(modType.description)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-            } icon: {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(modType.accentColor)
-                        .frame(width: 32, height: 32)
-                    Image(systemName: modType.icon)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-            }
-        }
-        .onChange(of: isEnabled) { _, newValue in
-            ChronicleAnimations.selection()
-            module.isEnabled = newValue
-        }
     }
 }
 

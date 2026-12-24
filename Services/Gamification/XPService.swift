@@ -79,6 +79,7 @@ enum XPAward {
 final class XPService {
 
     static let shared = XPService()
+    static let lastPerfectDayKey = "chronicle.lastPerfectDay"
     private init() {}
 
     // MARK: - Award XP
@@ -107,6 +108,32 @@ final class XPService {
         try? context.save()
     }
 
+    /// Takes back XP when the action that earned it is undone.
+    func revoke(_ amount: XPAward, from profile: UserProfile, context: ModelContext) {
+        profile.xp = max(0, profile.xp - amount.points)
+        while profile.level > 1 && profile.xp < xpRequired(for: profile.level) {
+            profile.level -= 1
+        }
+        try? context.save()
+    }
+
+    // MARK: - Days in a row
+
+    /// Counts the days in a row the app was opened.
+    func registerActiveDay(context: ModelContext, now: Date = .now) {
+        guard let profile = context.userProfile else { return }
+        let days = profile.lastActiveDate.map {
+            Calendar.current.dateComponents([.day], from: $0.startOfDay, to: now.startOfDay).day ?? 0
+        }
+        if days == 0 { return }
+        profile.streakDays = days == 1 ? profile.streakDays + 1 : 1
+        profile.longestStreak = max(profile.longestStreak, profile.streakDays)
+        profile.lastActiveDate = now
+        if profile.streakDays >= 365 {
+            unlockAchievementIfNeeded(id: "streak_365", profile: profile, context: context)
+        }
+    }
+
     // MARK: - Level Up Handler
 
     private func handleLevelUp(from old: Int, to new: Int, context: ModelContext) {
@@ -127,7 +154,7 @@ final class XPService {
     }
 
     // MARK: - XP Formula (mirrors UserProfile.xpRequired)
-    private func xpRequired(for level: Int) -> Int {
+    func xpRequired(for level: Int) -> Int {
         guard level > 1 else { return 0 }
         var total = 0; var base = 100
         for _ in 1..<level { total += base; base = Int(Double(base) * 1.2) }
@@ -167,9 +194,13 @@ final class XPService {
 
     // MARK: - Batch achievement checks (call after key actions)
 
-    func checkBooksAchievements(readCount: Int, profile: UserProfile, context: ModelContext) {
-        if readCount >= 1  { unlockAchievementIfNeeded(id: "first_book",  profile: profile, context: context) }
-        if readCount >= 10 { unlockAchievementIfNeeded(id: "bookworm",    profile: profile, context: context) }
+    func checkBooksAchievements(totalCount: Int, readCount: Int, profile: UserProfile, context: ModelContext) {
+        if totalCount >= 1 { unlockAchievementIfNeeded(id: "first_book", profile: profile, context: context) }
+        if readCount >= 10 { unlockAchievementIfNeeded(id: "bookworm",   profile: profile, context: context) }
+    }
+
+    func checkMediaAchievements(moviesWatched: Int, profile: UserProfile, context: ModelContext) {
+        if moviesWatched >= 25 { unlockAchievementIfNeeded(id: "cinephile", profile: profile, context: context) }
     }
 
     func checkHabitsAchievements(maxStreak: Int, profile: UserProfile, context: ModelContext) {
@@ -198,7 +229,7 @@ final class XPService {
     func checkPerfectDay(context: ModelContext) {
         let cal   = Calendar.current
         let today = cal.startOfDay(for: .now)
-        let key   = "chronicle.lastPerfectDay"
+        let key   = Self.lastPerfectDayKey
 
         // Already awarded today?
         if let last = UserDefaults.standard.object(forKey: key) as? Date,

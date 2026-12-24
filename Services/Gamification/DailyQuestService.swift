@@ -84,21 +84,31 @@ final class DailyQuestService {
             predicate: #Predicate { $0.questType == type && !$0.isCompleted }
         ))) ?? []
 
-        for quest in quests {
-            guard Calendar.current.isDate(quest.date, inSameDayAs: today) else { continue }
-            quest.currentValue = min(quest.targetValue, quest.currentValue + amount)
-
-            if quest.currentValue >= quest.targetValue && !quest.isCompleted {
-                quest.isCompleted = true
-                // Award XP for completing the quest
-                if let profile = fetchProfile(context: context) {
-                    profile.xp += quest.xpReward
-                }
-                // Premium quest-complete haptic
-                ChronicleHapticsEngine.shared.playQuestComplete()
-            }
+        for quest in quests where Calendar.current.isDate(quest.date, inSameDayAs: today) {
+            update(quest, to: quest.currentValue + amount, context: context)
         }
         try? context.save()
+    }
+
+    /// For quests that follow a count which can also go down, such as habits done today.
+    func setProgress(type: String, to value: Int, context: ModelContext) {
+        let quests = (try? context.fetch(FetchDescriptor<DailyQuest>(
+            predicate: #Predicate { $0.questType == type && !$0.isCompleted }
+        ))) ?? []
+        for quest in quests where quest.date.isToday {
+            update(quest, to: value, context: context)
+        }
+        try? context.save()
+    }
+
+    private func update(_ quest: DailyQuest, to value: Int, context: ModelContext) {
+        quest.currentValue = min(quest.targetValue, value)
+        guard quest.currentValue >= quest.targetValue else { return }
+        quest.isCompleted = true
+        if let profile = fetchProfile(context: context) {
+            XPService.shared.award(points: quest.xpReward, to: profile, context: context)
+        }
+        ChronicleHapticsEngine.shared.playQuestComplete()
     }
 
     // MARK: - Quest metadata (for display)

@@ -81,15 +81,15 @@ struct MediaDetailView: View {
         }
         .alert("Remove from Library?", isPresented: $showDeleteAlert) {
             Button("Remove", role: .destructive) {
-                try? vm.delete(item, context: context)
                 dismiss()
+                try? vm.delete(item, context: context)
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("“\(item.title)” and all its watch history will be permanently deleted.")
         }
         .task {
-            if let tmdbID = item.tmdbID, item.mediaType == .movie {
+            if let tmdbID = item.tmdbID, item.mediaType == .movie, TMDBService.shared.isConfigured {
                 isLoadingDetail = true
                 tmdbDetail = try? await TMDBService.shared.movieDetail(id: tmdbID)
                 isLoadingDetail = false
@@ -544,7 +544,7 @@ private struct LogWatchSheet: View {
                         if item.isSerial {
                             try? vm.logEpisode(for: item, season: season, episode: episode, context: context)
                         } else {
-                            try? vm.logEpisode(for: item, season: nil, episode: nil, context: context)
+                            try? vm.logWatch(for: item, context: context)
                         }
                         dismiss()
                     }
@@ -553,8 +553,7 @@ private struct LogWatchSheet: View {
                 }
             }
             .onAppear {
-                let nextEp = item.episodesWatched + 1
-                episode = nextEp
+                (season, episode) = vm.nextEpisode(for: item)
             }
         }
     }

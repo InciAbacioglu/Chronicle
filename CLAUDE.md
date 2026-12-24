@@ -1,6 +1,6 @@
 # Chronicle — Developer Guide
 
-> Personal Life Operating System for iPhone. Track books, entertainment, journal, habits, goals, focus, and your second brain — all in one premium SwiftUI app with a social layer.
+> Personal Life Operating System for iPhone. Track books, entertainment, journal, habits, goals, focus, and your second brain — all in one SwiftUI app. Data stays on the device; there is no account.
 
 ---
 
@@ -17,11 +17,8 @@ xcodegen generate
 # 3. Open in Xcode
 open Chronicle.xcodeproj
 
-# 4. Set your API keys (never commit these)
-cp APIKeys.example.swift Chronicle/Services/Networking/APIKeys.swift
-# Edit APIKeys.swift with real values
-
-# 5. Run on iPhone 17+ simulator (iOS 17.0 minimum)
+# 4. Run on an iPhone simulator (iOS 17.0 minimum). No keys needed.
+# 5. Unit tests: Cmd-U
 ```
 
 ---
@@ -29,51 +26,34 @@ cp APIKeys.example.swift Chronicle/Services/Networking/APIKeys.swift
 ## Architecture
 
 ```
-Chronicle/
-├── App/                    # @main entry, ModelContainer setup
-├── Core/
-│   ├── AppState.swift      # @Observable global state (tabs, theme, accent)
-│   ├── DI/                 # DependencyContainer — protocol-based DI
-│   ├── ModuleRegistry/     # ChronicleModule protocol + registration
-│   └── Router/             # AppRouter, AppRoute enum, deep links
-├── Models/
-│   ├── Enums/AllEnums.swift
-│   └── Local/              # All SwiftData @Model classes
-├── Modules/                # Feature modules (each is self-contained)
-│   ├── Books/
-│   ├── Entertainment/
-│   ├── Focus/
-│   ├── Goals/
-│   ├── Habits/
-│   ├── Journal/
-│   ├── SecondBrain/
-│   ├── Social/
-│   └── Timeline/
-├── Services/
-│   ├── Networking/         # API clients (TMDB, Google Books, AniList)
-│   ├── Repositories/       # SwiftData repository protocol + impls
-│   └── Gamification/       # XPService — XP awards + achievement checks
-├── AI/                     # InsightsEngine + InsightsView (local pattern analysis)
-├── Views/
-│   ├── Analytics/          # AnalyticsDashboardView (Swift Charts)
-│   ├── Capture/            # CaptureSheetView (FAB sheet)
-│   ├── Library/            # LibraryView (7-segment unified library)
-│   ├── Navigation/         # RootView, CustomTabBar
-│   ├── Profile/            # MeView, SettingsView
-│   └── Social/             # SocialView (feed/messages/friends)
-├── Widgets/                # WidgetKit — SEPARATE Xcode target
-├── LiveActivities/         # ActivityKit — Focus Live Activity
-├── AppIntents/             # Siri + Spotlight integration
-├── Design/                 # ChronicleColors, Spacing, Typography, Animations
-├── Components/             # Reusable UI (cards, buttons, charts, avatars)
-├── Extensions/             # Swift + SwiftUI extensions
-└── Authentication/         # Auth flow, biometric lock, onboarding
+App/                 # @main entry, notification delegate
+Core/
+├── Features.swift   # Switches for unfinished parts (accounts, social)
+├── AppState.swift   # @Observable global state (tabs, theme, lock, enabled modules)
+├── DI/              # DependencyContainer
+└── Router/          # AppRouter: chronicle:// links, LibrarySegment, FocusRequest
+Models/              # Enums and SwiftData @Model classes
+Modules/             # One folder per feature (Views + ViewModels)
+Services/
+├── Networking/      # Open Library, TVmaze + Wikipedia, AniList; optional Google Books, TMDB
+├── Persistence/     # Container, launch repairs, backup, widget snapshot
+├── Notifications/   # Habit reminders, end of a focus session
+└── Gamification/    # XP, achievements, daily quests
+Shared/              # Compiled into the app AND the widget extension
+Widgets/             # Widget extension: widgets + focus Live Activity UI
+LiveActivities/      # FocusActivityManager (app side)
+AppIntents/          # Siri and Shortcuts
+AI/                  # InsightsEngine + InsightsView (local rules)
+Views/               # Timeline, Library, Capture, Me, Settings, Charts
+Design/ Components/ Extensions/ Authentication/ Resources/
+Tests/Unit/          # ChronicleTests
+project.yml          # The Xcode project is generated from this
 ```
 
-### Pattern: MVVM + Repository
+### Pattern: MVVM
 
 ```
-View → ViewModel (@Observable) → Repository Protocol → SwiftData / API
+View → ViewModel (@Observable) → SwiftData / API service
 ```
 
 - **Views** own `@State private var vm = SomeViewModel()`
@@ -106,6 +86,15 @@ var metadataValues: [String] = []
 // ✅ Cascade delete relationships
 @Relationship(deleteRule: .cascade) var sessions: [ReadingSession]
 ```
+
+**Attach children through the parent.** Setting `habitID` on a `HabitCompletion` is not enough; use
+`habit.completions.append(completion)`, or it won't show up in the relationship. The same goes for
+sessions, notes and milestones. `Persistence.repairOrphans` fixes records from older builds.
+
+**Deleting an item** also needs `context.deleteTimelineEvents(for: item.id)`.
+
+**Adding a field or model:** also add it to `BackupService`, or it is lost in backups, and to
+`Persistence.models`.
 
 ### All SwiftData Models
 
@@ -199,59 +188,40 @@ Modules/SomeModule/
 └── (Models/ — only if module-specific, otherwise in Models/Local/)
 ```
 
-### Registering a new module
+### Adding a new module
 
 1. Create the module directory structure above
-2. Add a `final class SomeModule: ChronicleModule` in `ModuleStubs.swift`
-3. Call `registry.register(SomeModule())` in `ModuleRegistry.registerDefaults()`
-4. Add a segment to `LibraryView.LibrarySegment`
-5. Add the model to `ModelContainer` in `ChronicleApp.swift`
+2. Add a case to `LibrarySegment` in `Core/Router/AppRouter.swift` (label, icon, color)
+3. Add its home view to the switch in `LibraryView`, and its form to `CaptureDetailSheet`
+4. Add its models to `Persistence.models` and `BackupService`
 
 ---
 
 ## API Keys
 
-Keys are loaded from environment variables (never hardcoded):
+Every search works without a key. Two optional ones add more results:
 
-```swift
-// APIConfiguration.swift
-static var tmdbAPIKey: String { ProcessInfo.processInfo.environment["TMDB_API_KEY"] ?? "" }
-```
-
-**Local development**: Copy `APIKeys.example.swift` → `APIKeys.swift` (gitignored), or set in Xcode scheme's Environment Variables.
-
-**Never commit**: `GoogleService-Info.plist`, `APIKeys.swift`
-
-| Service | Key Name | Where |
+| Service | Key name | Adds |
 |---|---|---|
-| TMDB | `TMDB_API_KEY` | Scheme env / APIKeys.swift |
-| AniList | No key needed | GraphQL, public |
-| Google Books | `GOOGLE_BOOKS_KEY` | Scheme env / APIKeys.swift |
-| Firebase | `GoogleService-Info.plist` | Add to project, gitignored |
+| TMDB | `TMDB_API_KEY` | Film posters, cast, trending lists |
+| Google Books | `GOOGLE_BOOKS_KEY` | Google results before Open Library |
+
+Set them in the Xcode scheme's environment variables, or as build settings for a release build.
+`APIConfiguration` returns `nil` when a key is missing. Never commit a key.
 
 ---
 
 ## External Services
 
-### TMDB (movies + TV)
 ```swift
-TMDBService.shared.searchMovies(query:)     // → [TMDBMovie]
-TMDBService.shared.searchTV(query:)         // → [TMDBTVShow]
-TMDBService.shared.trendingMovies()         // → [TMDBMovie]
-TMDBService.shared.movieDetail(id:)         // → TMDBMovieDetail (with credits)
+OpenLibraryService.shared.search(query:offset:)  // books, no key
+OpenMediaService.shared.searchShows(query:)      // TVmaze, no key
+OpenMediaService.shared.searchMovies(query:)     // Wikipedia, no key
+AniListService.shared.searchAnime(query:)        // no key
+TMDBService.shared / GoogleBooksService.shared   // only when isConfigured
 ```
 
-### AniList (anime, via GraphQL)
-```swift
-AniListService.shared.searchAnime(query:)   // → [AniListMedia]
-AniListService.shared.searchManga(query:)   // → [AniListMedia]
-```
-
-### Google Books
-```swift
-GoogleBooksService.shared.search(query:)    // → [GoogleBookItem]
-GoogleBooksService.shared.fetchByISBN(_:)   // → GoogleBookItem?
-```
+Show errors as errors, not as "No results", and always offer "Add by hand".
 
 ---
 
@@ -261,11 +231,14 @@ XP is awarded via `XPService.shared`:
 
 ```swift
 // In a ViewModel, after a successful action:
-if let profile = try? context.fetch(FetchDescriptor<UserProfile>()).first {
+if let profile = context.userProfile {
     XPService.shared.award(.bookFinished, to: profile, context: context)
-    XPService.shared.checkBooksAchievements(readCount: vm.readCount, profile: profile, context: context)
+    XPService.shared.checkBooksAchievements(totalCount: vm.books.count, readCount: vm.readCount, profile: profile, context: context)
 }
 ```
+
+Pay once: check `context.hasTimelineEvent(_:for:)` before paying for something that can be reopened and
+finished again, and call `XPService.shared.revoke` when an action is undone.
 
 ### XP Award Table
 | Action | XP |
@@ -291,49 +264,29 @@ Level formula: **L1=0, L2=100, L3=220, ...** (each level +20% more XP)
 
 ---
 
-## Social System (Firebase)
+## Accounts and social (switched off)
 
-The social layer uses Firebase. All personal data stays in SwiftData/CloudKit. Firebase handles only:
-- User discovery (Firestore: `users/{uid}`)
-- Friend relationships (Firestore: `users/{uid}/friends`)
-- Chat messages (Realtime Database: `chats/{conversationID}/messages`)
-- Online presence (Realtime Database: `presence/{uid}`)
-
-**Current status**: Firebase SDK is not yet linked. `FirebaseAuthService` throws stubs. Use `MockAuthService` for development.
-
-To enable Firebase:
-1. Create project at console.firebase.google.com
-2. Download `GoogleService-Info.plist` → drag into Xcode (do NOT commit)
-3. Uncomment Firebase SPM dependencies in `project.yml`
-4. Run `xcodegen generate`
-5. Replace stub implementations in `FriendsViewModel` + `ChatViewModel`
+`Modules/Social`, `Views/Social` and the sign-in screens are a prototype with sample data. The mock
+sign-in accepts anything. They are hidden by `Features.accounts` and `Features.social`; don't turn
+these on in a release before there is a real backend. If you do, PRIVACY.md and the App Store privacy
+answers have to change too.
 
 ---
 
-## Widgets (Separate Target)
+## Widgets
 
-`ChronicleWidgets.swift` belongs to the **ChronicleWidgets** Xcode extension target — NOT the main app.
+The app writes a small `WidgetSnapshot` (JSON) to the App Group `group.com.inciabacioglu.chronicle`,
+and the widgets only read that. The database itself stays in the app's own container, so journal text
+never reaches the extension, and private entries are left out of the snapshot.
 
-Available widgets:
-- `HabitStreakWidget` — small/medium, shows top streak
-- `ReadingProgressWidget` — medium, current book progress
-- `FocusTimerWidget` — small, today's session count
-- `TimelineTodayWidget` — medium/large, today's logged events
-
-To enable widget data sharing: set up an **App Group** (`group.com.chronicle.app`) in both the main app and widget target entitlements, then replace `// TODO: App Group` comments with real `ModelContainer(configurations: .init(groupContainer: .identifier("group.com.chronicle.app")))`.
+`WidgetSnapshotWriter.write(context:)` runs when the app goes to the background and after Siri actions.
 
 ---
 
 ## Live Activities
 
-`FocusLiveActivity.swift` powers the Dynamic Island during Focus sessions.
-
-To enable:
-1. Add `NSSupportsLiveActivities: YES` to `Info.plist`
-2. Add `NSSupportsLiveActivitiesFrequentUpdates: YES` (optional, for <15s updates)
-3. Request ActivityKit entitlement in your Apple Developer account
-
-`FocusActivityManager.shared` is already wired into `FocusViewModel` — it auto-starts on session begin and ends on completion or stop.
+`FocusViewModel` drives `FocusActivityManager`; the UI is `Widgets/FocusLiveActivity.swift`. The countdown
+uses `Text(timerInterval:)`, so the system keeps it running without updates from the app.
 
 ---
 
@@ -352,34 +305,24 @@ To test: Settings → Siri & Search → Chronicle shortcuts.
 
 ---
 
-## AI Insights
+## Insights
 
-`InsightsEngine` (in `AI/InsightsView.swift`) is a **local, pattern-based** analysis engine — no API calls. It generates up to 8 contextual insights by analyzing:
-
-- Reading pace and consistency
-- Habit streak risk (habits not completed by 6pm)
-- Focus hours vs. weekly goal
-- Mood trends from journal entries
-- Goal momentum and overdue alerts
-- Second Brain capture velocity
-- Binge-watching patterns
-
-**Future**: Replace with Claude API calls for natural-language summaries. The `InsightsEngine.generate()` function signature is designed to be swappable.
+`InsightsEngine` (in `AI/InsightsView.swift`) applies simple local rules to reading, habits, focus, mood and
+goals. There are no API calls. Its texts must not claim anything the data doesn't show.
 
 ---
 
 ## Deep Links
 
-Format: `chronicle://module/action`
-
 | URL | Behavior |
 |---|---|
-| `chronicle://books` | Open Books tab |
-| `chronicle://journal/new` | Open journal editor |
-| `chronicle://focus/start` | Open Focus tab |
-| `chronicle://add/me` | Open friend discovery |
+| `chronicle://books` (or any `LibrarySegment` raw value) | Open that module |
+| `chronicle://journal/new` | Open today's journal entry |
+| `chronicle://focus/start?minutes=25&type=pomodoro` | Start a session |
+| `chronicle://timeline`, `insights`, `me` | Open that tab |
 
-Handled in `AppRouter.handle(deepLink:)` via `.onOpenURL` in `RootView`.
+Handled in `AppRouter.handle(deepLink:appState:)`. Siri actions leave their link in
+`AppRouter.pendingLinkKey`, and RootView opens it once the app is in front.
 
 ---
 
@@ -447,28 +390,18 @@ AvatarView(name: "Alex K.", imageURL: "https://...", size: 44, isOnline: true)
 
 ---
 
-## File Count Summary
+## Trying it with data
 
-| Phase | Files | Status |
-|---|---|---|
-| Phase 1 — Foundation | 28 files | ✅ Complete |
-| Phase 2 — Core Modules | 22 files | ✅ Complete |
-| Phase 3 — Polish + Social | 21 files | ✅ Complete |
-| **Total** | **~84 Swift files** | **✅ App is buildable** |
+In a debug build, start the app with the environment variable `CHRONICLE_BACKUP=/path/to/backup.json`
+to replace everything in the simulator with a backup file.
 
 ---
 
-## What's Left (Future Phases)
+## What's Left
 
 | Feature | Notes |
 |---|---|
-| Firebase SDK integration | Link SDK, replace stubs in `FriendsViewModel`, `ChatViewModel` |
-| CloudKit sync | Enable in entitlements, test multi-device |
-| App Group for widgets | Share SwiftData container with widget extension |
-| Push notifications | FCM for social, local for habit reminders |
-| VisionKit barcode scan | ISBN scanner in `BookSearchView` |
-| Core ML | On-device mood prediction from journal text |
-| Game Center leaderboards | Weekly XP rankings |
-| Life Wrapped | Annual review screen (similar to Spotify Wrapped) |
-| iPad / macOS Catalyst | Expand beyond iPhone |
-| Haptic patterns | Custom CoreHaptics engine for level-up |
+| iCloud sync | Needs CloudKit-ready models (optional relationships, default values) |
+| Accounts and social | Needs a real backend first |
+| iPad layout | iPhone only for now |
+| Translations | English only for now |

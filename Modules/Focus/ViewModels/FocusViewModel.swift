@@ -10,37 +10,32 @@ final class FocusViewModel {
     var sessionTitle: String = ""
     var focusType: FocusType = .pomodoro
     var customDuration: Int  = 25        // minutes
-    var phase: SessionPhase  = .idle
-    var elapsed: Int         = 0         // seconds
-    var breakCount: Int      = 0
+    private(set) var phase: SessionPhase = .idle
+    private(set) var elapsed: Int = 0    // seconds
 
     // MARK: - Timer
-    private var timer: Timer? = nil
-    private var activeSession: FocusSession? = nil
+    // The clock is worked out from dates, so it stays right while the app is in the background.
+    private var timer: Timer?
+    private var runningSince: Date?
+    private var secondsBeforePause = 0
+    private var activeSession: FocusSession?
 
     // MARK: - History
     var sessions: [FocusSession] = []
-    var isLoadingHistory = false
 
     enum SessionPhase: Equatable {
-        case idle
-        case focusing
-        case paused
-        case onBreak
-        case completed
+        case idle, focusing, paused, completed
     }
 
     // MARK: - Computed
     var plannedDuration: Int {
-        focusType == .custom ? customDuration * 60 : focusType.defaultDuration
+        activeSession?.plannedDuration ?? (focusType == .custom ? customDuration * 60 : focusType.defaultDuration)
     }
 
     var remaining: Int { max(0, plannedDuration - elapsed) }
 
     var remainingFormatted: String {
-        let m = remaining / 60
-        let s = remaining % 60
-        return String(format: "%02d:%02d", m, s)
+        String(format: "%02d:%02d", remaining / 60, remaining % 60)
     }
 
     var progressFraction: Double {
@@ -48,168 +43,168 @@ final class FocusViewModel {
         return Double(elapsed) / Double(plannedDuration)
     }
 
-    var isRunning: Bool { phase == .focusing }
+    /// Picks the mode that matches a length asked for by Siri, a link or the capture sheet.
+    func configure(minutes: Int, type: FocusType) {
+        if type != .custom && type.defaultDuration == minutes * 60 {
+            focusType = type
+        } else {
+            focusType = .custom
+            customDuration = minutes
+        }
+    }
 
     // MARK: - Start
-    func start(context: ModelContext) {
-        let session          = FocusSession(type: focusType, plannedDuration: plannedDuration, title: sessionTitle.isBlank ? nil : sessionTitle)
+    func start(context: ModelContext, now: Date = .now) {
+        guard activeSession == nil else { return }
+        let title   = sessionTitle.isBlank ? nil : sessionTitle
+        let session = FocusSession(type: focusType, plannedDuration: plannedDuration, title: title)
+        session.startedAt = now
         context.insert(session)
         try? context.save()
+
         activeSession = session
-
-        phase   = .focusing
         elapsed = 0
+        secondsBeforePause = 0
+        runningSince = now
+        phase = .focusing
 
-        // Start Live Activity
         FocusActivityManager.shared.start(
-            type: focusType.label,
-            totalSeconds: plannedDuration,
-            title: sessionTitle.isBlank ? nil : sessionTitle
-        )
-
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.tick(context: context)
-            }
-        }
-        RunLoop.main.add(timer!, forMode: .common)
+            type: focusType.label, title: title, totalSeconds: plannedDuration, completedSessions: totalSessions)
+        HabitNotificationService.shared.scheduleFocusEnd(in: plannedDuration, label: focusType.label)
+        startTimer(context: context)
         ChronicleAnimations.impact(.medium)
     }
 
-    // MARK: - Tick
-    private func tick(context: ModelContext) {
-        guard phase == .focusing else { return }
-        elapsed += 1
-        activeSession?.actualDuration = elapsed
-
-        if elapsed >= plannedDuration {
-            complete(context: context)
-        } else {
-            // Update Live Activity every 15 seconds to reduce battery drain
-            if elapsed % 15 == 0 {
-                FocusActivityManager.shared.update(
-                    remainingSeconds: remaining,
-                    isRunning: true,
-                    completedSessions: totalSessions
-                )
-            }
+    private func startTimer(context: ModelContext) {
+        timer?.invalidate()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick(context: context) }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    func tick(context: ModelContext, now: Date = .now) {
+        guard phase == .focusing, let since = runningSince else { return }
+        elapsed = min(plannedDuration, secondsBeforePause + Int(now.timeIntervalSince(since)))
+        if elapsed >= plannedDuration { complete(context: context) }
     }
 
     // MARK: - Pause / Resume
-    func togglePause() {
-        if phase == .focusing {
-            phase = .paused
+    func togglePause(context: ModelContext, now: Date = .now) {
+        switch phase {
+        case .focusing:
+            tick(context: context, now: now)
+            guard phase == .focusing else { return }
+            secondsBeforePause = elapsed
+            runningSince = nil
             timer?.invalidate()
             timer = nil
-            ChronicleAnimations.impact(.light)
-        } else if phase == .paused {
+            phase = .paused
+            activeSession?.breaksTaken += 1
+            HabitNotificationService.shared.cancelFocusEnd()
+            FocusActivityManager.shared.update(remainingSeconds: remaining, isRunning: false)
+        case .paused:
+            runningSince = now
             phase = .focusing
-            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    if let context = self?.activeSession?.modelContext {
-                        self?.tick(context: context)
-                    }
-                }
-            }
-            RunLoop.main.add(timer!, forMode: .common)
+            HabitNotificationService.shared.scheduleFocusEnd(in: remaining, label: focusType.label)
+            FocusActivityManager.shared.update(remainingSeconds: remaining, isRunning: true)
+            startTimer(context: context)
+        default:
+            return
         }
+        ChronicleAnimations.impact(.light)
     }
 
     // MARK: - Stop early
     func stop(context: ModelContext) {
-        timer?.invalidate()
-        timer = nil
-
-        if let session = activeSession {
-            session.actualDuration = elapsed
-            session.wasCompleted   = false
-            session.endedAt        = .now
-            try? context.save()
-        }
-
-        activeSession = nil
-        phase         = .idle
-        elapsed       = 0
+        guard let session = finishSession(completed: false) else { return }
+        // A session closed within seconds was a slip, not something to keep.
+        if session.actualDuration < 10 { context.delete(session) }
+        try? context.save()
+        phase = .idle
+        elapsed = 0
         loadHistory(context: context)
-        FocusActivityManager.shared.end(completedSessions: totalSessions)
         ChronicleAnimations.impact(.light)
     }
 
     // MARK: - Complete
-    func complete(context: ModelContext) {
-        timer?.invalidate()
-        timer = nil
-
-        if let session = activeSession {
-            session.actualDuration = elapsed
-            session.wasCompleted   = true
-            session.endedAt        = .now
-            try? context.save()
-
-            // Timeline event
-            let event = TimelineEvent(
-                sourceModuleID: "focus",
-                sourceEntityID: session.id,
-                eventType: .focusSession,
-                title: "\(focusType.label) session completed",
-                subtitle: "\(plannedDuration / 60) minutes"
-            )
-            if let ctx = session.modelContext { ctx.insert(event); try? ctx.save() }
-        }
+    private func complete(context: ModelContext) {
+        guard let session = finishSession(completed: true) else { return }
+        let duration = session.plannedDuration
+        context.insert(TimelineEvent(
+            sourceModuleID: "focus", sourceEntityID: session.id, eventType: .focusSession,
+            title: "\(session.focusType.label) session completed", subtitle: "\(duration / 60) minutes"))
+        try? context.save()
 
         phase = .completed
         ChronicleAnimations.notification(.success)
-        activeSession = nil
         loadHistory(context: context)
 
-        // Award XP based on duration
-        if let profile = try? context.fetch(FetchDescriptor<UserProfile>()).first {
-            let xpAward: XPAward = plannedDuration >= 90*60 ? .focusSession90min
-                                 : plannedDuration >= 50*60 ? .focusSession50min
-                                 : .focusSession25min
-            XPService.shared.award(xpAward, to: profile, context: context)
-            XPService.shared.checkFocusAchievements(
-                totalHours: weekFocusHours,
-                profile: profile, context: context
-            )
+        // Shorter sessions still count, but only full ones earn XP.
+        if duration >= 25 * 60, let profile = context.userProfile {
+            let award: XPAward = duration >= 90 * 60 ? .focusSession90min
+                               : duration >= 50 * 60 ? .focusSession50min
+                               : .focusSession25min
+            XPService.shared.award(award, to: profile, context: context)
+            XPService.shared.checkFocusAchievements(totalHours: totalFocusHours, profile: profile, context: context)
         }
-
-        // Track daily quest progress
         DailyQuestService.shared.trackProgress(type: "focus_session", context: context)
-        if plannedDuration >= 50 * 60 {
+        if duration >= 50 * 60 {
             DailyQuestService.shared.trackProgress(type: "long_focus", context: context)
         }
-        // Perfect day check
         XPService.shared.checkPerfectDay(context: context)
+    }
 
-        // End Live Activity
-        FocusActivityManager.shared.end(completedSessions: totalSessions)
+    /// Back to the start screen after a finished session.
+    func dismissCompleted() {
+        phase = .idle
+        elapsed = 0
+        sessionTitle = ""
+    }
+
+    private func finishSession(completed: Bool) -> FocusSession? {
+        guard let session = activeSession else { return nil }
+        if !completed, let since = runningSince {
+            elapsed = min(plannedDuration, secondsBeforePause + Int(Date.now.timeIntervalSince(since)))
+        }
+        timer?.invalidate()
+        timer = nil
+        session.actualDuration = elapsed
+        session.wasCompleted   = completed
+        session.endedAt        = .now
+        activeSession = nil
+        runningSince  = nil
+        HabitNotificationService.shared.cancelFocusEnd()
+        FocusActivityManager.shared.end()
+        return session
     }
 
     // MARK: - Load history
     func loadHistory(context: ModelContext) {
-        do {
-            sessions = try context.fetch(
-                FetchDescriptor<FocusSession>(sortBy: [SortDescriptor(\.startedAt, order: .reverse)])
-            )
-        } catch { print("Focus history error:", error) }
+        // Sessions the system cut short, because the app was closed, never got an end.
+        let all = (try? context.fetch(
+            FetchDescriptor<FocusSession>(sortBy: [SortDescriptor(\.startedAt, order: .reverse)]))) ?? []
+        let abandoned = all.filter { $0.endedAt == nil && $0.id != activeSession?.id }
+        abandoned.forEach { context.delete($0) }
+        if !abandoned.isEmpty { try? context.save() }
+        sessions = all.filter { $0.endedAt != nil }
     }
 
     // MARK: - Stats
     var todayFocusMinutes: Int {
-        let todayStart = Date.now.startOfDay
-        return sessions
-            .filter { $0.startedAt >= todayStart && $0.wasCompleted }
-            .reduce(0) { $0 + $1.actualDuration } / 60
+        completedSeconds(since: Date.now.startOfDay) / 60
     }
 
     var weekFocusHours: Double {
-        let weekStart = Calendar.current.date(byAdding: .day, value: -7, to: Date.now)!
-        return Double(sessions
-            .filter { $0.startedAt >= weekStart && $0.wasCompleted }
-            .reduce(0) { $0 + $1.actualDuration }) / 3600
+        Double(completedSeconds(since: Date.now.addingTimeInterval(-7 * 86_400))) / 3600
     }
 
+    var totalFocusHours: Double { Double(completedSeconds(since: .distantPast)) / 3600 }
+
     var totalSessions: Int { sessions.filter(\.wasCompleted).count }
+
+    private func completedSeconds(since start: Date) -> Int {
+        sessions.filter { $0.startedAt >= start && $0.wasCompleted }.reduce(0) { $0 + $1.actualDuration }
+    }
 }

@@ -1,81 +1,67 @@
 import SwiftUI
 import Observation
 
-/// Per-tab navigation path manager.
-/// Each tab owns an independent NavigationStack path.
+/// Turns `chronicle://` links from widgets, Siri and notifications into a place in the app.
 @Observable
+@MainActor
 final class AppRouter {
 
-    var timelinePath    = NavigationPath()
-    var libraryPath     = NavigationPath()
-    var socialPath      = NavigationPath()
-    var mePath          = NavigationPath()
+    /// Siri actions run before any screen exists, so they leave the link here for RootView.
+    static let pendingLinkKey = "chronicle.pendingLink"
 
-    // MARK: - Push
-    func push(_ route: AppRoute, on tab: AppState.Tab) {
-        switch tab {
-        case .timeline: timelinePath.append(route)
-        case .library:  libraryPath.append(route)
-        case .social:   socialPath.append(route)
-        case .me:       mePath.append(route)
-        default:        break
-        }
-    }
-
-    // MARK: - Pop
-    func pop(on tab: AppState.Tab) {
-        switch tab {
-        case .timeline: if !timelinePath.isEmpty { timelinePath.removeLast() }
-        case .library:  if !libraryPath.isEmpty  { libraryPath.removeLast() }
-        case .social:   if !socialPath.isEmpty   { socialPath.removeLast() }
-        case .me:       if !mePath.isEmpty       { mePath.removeLast() }
-        default:        break
-        }
-    }
-
-    // MARK: - Pop to root
-    func popToRoot(on tab: AppState.Tab) {
-        switch tab {
-        case .timeline: timelinePath = NavigationPath()
-        case .library:  libraryPath  = NavigationPath()
-        case .social:   socialPath   = NavigationPath()
-        case .me:       mePath       = NavigationPath()
-        default:        break
-        }
-    }
-
-    // MARK: - Deep link handling
-    func handle(deepLink url: URL) {
-        // chronicle://user/{uid}
-        // chronicle://book/{id}
-        // chronicle://chat/{conversationID}
+    func handle(deepLink url: URL, appState: AppState) {
         guard url.scheme == "chronicle" else { return }
-        let host = url.host ?? ""
-        let pathComponents = url.pathComponents.filter { $0 != "/" }
+        let action = url.pathComponents.first { $0 != "/" }
 
-        switch host {
-        case "book" where pathComponents.count == 1:
-            if let id = UUID(uuidString: pathComponents[0]) {
-                push(.bookDetail(id: id), on: .library)
+        switch url.host() ?? "" {
+        case "timeline": appState.selectedTab = .timeline
+        case "insights": appState.selectedTab = .insights
+        case "me":       appState.selectedTab = .me
+        case let module:
+            guard let segment = LibrarySegment(rawValue: module) else { return }
+            appState.openLibrary(segment)
+            if segment == .journal, action == "new" { appState.journalEditorRequested = true }
+            if segment == .focus, action == "start" {
+                let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let minutes = query.first { $0.name == "minutes" }?.value.flatMap(Int.init)
+                let type = query.first { $0.name == "type" }?.value.flatMap(FocusType.init(rawValue:))
+                appState.focusRequest = FocusRequest(
+                    minutes: min(max(minutes ?? 25, 1), 240), type: type ?? .pomodoro)
             }
-        case "chat" where pathComponents.count == 1:
-            push(.chat(conversationID: pathComponents[0]), on: .social)
-        case "user" where pathComponents.count == 1:
-            push(.friendProfile(uid: pathComponents[0]), on: .social)
-        default:
-            break
         }
     }
-}
 
-// MARK: - Environment Key
-private struct AppRouterKey: EnvironmentKey {
-    static let defaultValue = AppRouter()
-}
-
-extension EnvironmentValues {
-    var router: AppRouter {
-        get { self[AppRouterKey.self] }
-        set { self[AppRouterKey.self] = newValue }
+    func consumePendingLink(appState: AppState) {
+        guard let raw = UserDefaults.standard.string(forKey: Self.pendingLinkKey),
+              let url = URL(string: raw) else { return }
+        UserDefaults.standard.removeObject(forKey: Self.pendingLinkKey)
+        handle(deepLink: url, appState: appState)
     }
+}
+
+struct FocusRequest: Equatable {
+    let id = UUID()
+    let minutes: Int
+    let type: FocusType
+}
+
+/// The modules shown in the Library tab. Raw values match the module IDs.
+enum LibrarySegment: String, CaseIterable, Identifiable {
+    case books, entertainment, journal, habits, goals, focus, brain
+
+    var id: String { rawValue }
+    var label: String { rawValue.capitalized }
+
+    var icon: String {
+        switch self {
+        case .books:         return "book.fill"
+        case .entertainment: return "film.fill"
+        case .journal:       return "pencil.and.outline"
+        case .habits:        return "flame.fill"
+        case .goals:         return "target"
+        case .focus:         return "timer"
+        case .brain:         return "lightbulb.fill"
+        }
+    }
+    var color: Color { ChronicleColors.module(for: rawValue) }
 }

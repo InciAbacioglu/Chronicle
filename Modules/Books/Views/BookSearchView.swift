@@ -7,16 +7,24 @@ struct BookSearchView: View {
     @State private var booksVM = BooksViewModel()
     @State private var addedIDs: Set<String> = []
     @State private var showScanner = false
+    @State private var showManual = false
 
     var body: some View {
         NavigationStack {
             Group {
-                if vm.results.isEmpty && vm.hasSearched && !vm.isSearching {
+                if let message = vm.errorMessage {
+                    EmptyStateView(
+                        icon: "wifi.exclamationmark", title: "Search didn't work", message: message,
+                        accentColor: ChronicleColors.books,
+                        actionLabel: "Add by hand", action: { showManual = true })
+                } else if vm.results.isEmpty && vm.hasSearched && !vm.isSearching {
                     EmptyStateView(
                         icon: "magnifyingglass",
                         title: "No results for “\(vm.query)”",
                         message: "Try a different title, author, or ISBN.",
-                        accentColor: ChronicleColors.books
+                        accentColor: ChronicleColors.books,
+                        actionLabel: "Add by hand",
+                        action: { showManual = true }
                     )
                 } else if vm.results.isEmpty && !vm.hasSearched {
                     searchHint
@@ -30,7 +38,7 @@ struct BookSearchView: View {
             .onChange(of: vm.query) { vm.onQueryChange() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Done") { dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
@@ -45,6 +53,12 @@ struct BookSearchView: View {
             .overlay {
                 if vm.isSearching && vm.results.isEmpty {
                     searchingOverlay
+                }
+            }
+            .sheet(isPresented: $showManual) {
+                ManualBookSheet(title: vm.query) { book in
+                    try? booksVM.save(book, context: context)
+                    dismiss()
                 }
             }
             .fullScreenCover(isPresented: $showScanner) {
@@ -87,6 +101,10 @@ struct BookSearchView: View {
                         .background(ChronicleColors.books, in: Capsule())
                 }
                 .buttonStyle(.plain)
+
+                Button("Add by hand") { showManual = true }
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(ChronicleColors.books)
             }
 
             Spacer()
@@ -143,6 +161,40 @@ struct BookSearchView: View {
     }
 }
 
+// MARK: - Adding a book by hand
+private struct ManualBookSheet: View {
+    @State var title: String
+    let onSave: (Book) -> Void
+    @State private var author = ""
+    @State private var pages = ""
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Title", text: $title)
+                TextField("Author", text: $author)
+                TextField("Pages (optional)", text: $pages).keyboardType(.numberPad)
+            }
+            .navigationTitle("New Book")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add") {
+                        let count = Int(pages).flatMap { $0 > 0 ? $0 : nil }
+                        onSave(Book(title: title.trimmingCharacters(in: .whitespaces),
+                                    authors: author.isBlank ? [] : [author], pageCount: count))
+                        dismiss()
+                    }
+                    .disabled(title.isBlank)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
 // MARK: - Search Result Row
 struct BookSearchResultRow: View {
     let item: GoogleBookItem
@@ -179,19 +231,12 @@ struct BookSearchResultRow: View {
                         .lineLimit(1)
                 }
 
-                HStack(spacing: ChronicleSpacing.xs) {
-                    if let pages = item.volumeInfo.pageCount {
-                        Label("\(pages) pp", systemImage: "doc.plaintext")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                    }
-                    if let year = item.volumeInfo.publishedDate?.prefix(4) {
-                        Text("·")
-                            .foregroundStyle(.quaternary)
-                        Text(year)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                    }
+                let year = item.volumeInfo.publishedDate.map { String($0.prefix(4)) }
+                let details = [item.volumeInfo.pageCount.map { "\($0) pages" }, year].compactMap { $0 }
+                if !details.isEmpty {
+                    Text(details.joined(separator: " · "))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
                 }
             }
 

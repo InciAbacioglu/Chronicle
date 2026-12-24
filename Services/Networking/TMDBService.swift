@@ -19,6 +19,8 @@ struct TMDBMovie: Decodable, Identifiable {
     let voteAverage: Double?
     let genreIds: [Int]?
     let runtime: Int?
+    /// `false` when the result came from a keyless source.
+    var fromTMDB: Bool? = nil
 
     var posterURL: URL? { APIConfiguration.tmdbPosterURL(posterPath) }
 
@@ -29,10 +31,9 @@ struct TMDBMovie: Decodable, Identifiable {
             posterURL: posterURL?.absoluteString,
             overview:  overview
         )
-        item.tmdbID      = id
+        if fromTMDB != false { item.tmdbID = id }
         item.releaseDate = releaseDate
         item.runtime     = runtime
-        if let rating = voteAverage { item.rating = rating / 2 }   // TMDB is /10, we use /5
         return item
     }
 }
@@ -52,8 +53,15 @@ struct TMDBTVShow: Decodable, Identifiable {
     let voteAverage: Double?
     let numberOfEpisodes: Int?
     let numberOfSeasons: Int?
+    /// `false` when the result came from a keyless source.
+    var fromTMDB: Bool? = nil
+    var posterAddress: String? = nil
+    var runtime: Int? = nil
+    var genres: [String]? = nil
 
-    var posterURL: URL? { APIConfiguration.tmdbPosterURL(posterPath) }
+    var posterURL: URL? {
+        posterAddress.flatMap(URL.init(string:)) ?? APIConfiguration.tmdbPosterURL(posterPath)
+    }
 
     func toMediaItem() -> MediaItem {
         let item          = MediaItem(
@@ -62,11 +70,12 @@ struct TMDBTVShow: Decodable, Identifiable {
             posterURL:    posterURL?.absoluteString,
             overview:     overview
         )
-        item.tmdbID       = id
+        if fromTMDB != false { item.tmdbID = id }
+        item.runtime      = runtime
+        item.genres       = genres ?? []
         item.releaseDate  = firstAirDate
         item.totalEpisodes = numberOfEpisodes
         item.totalSeasons  = numberOfSeasons
-        if let rating = voteAverage { item.rating = rating / 2 }
         return item
     }
 }
@@ -100,6 +109,8 @@ final class TMDBService {
     static let shared = TMDBService()
     private let client = APIClient.shared
     private init() {}
+
+    var isConfigured: Bool { APIConfiguration.tmdbAPIKey != nil }
 
     private var base: URL { URL(string: APIConfiguration.tmdbBase)! }
     private var commonParams: [URLQueryItem] {

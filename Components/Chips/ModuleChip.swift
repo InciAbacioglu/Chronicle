@@ -61,6 +61,8 @@ struct ChronicleTextField: View {
     @State private var isRevealed = false
     @FocusState private var isFocused: Bool
 
+    private var prompt: Text { Text(placeholder).foregroundStyle(.white.opacity(0.45)) }
+
     var body: some View {
         HStack(spacing: ChronicleSpacing.m) {
             if let icon {
@@ -72,9 +74,9 @@ struct ChronicleTextField: View {
 
             Group {
                 if isSecure && !isRevealed {
-                    SecureField(placeholder, text: $text)
+                    SecureField(placeholder, text: $text, prompt: prompt)
                 } else {
-                    TextField(placeholder, text: $text)
+                    TextField(placeholder, text: $text, prompt: prompt)
                         .keyboardType(keyboardType)
                 }
             }

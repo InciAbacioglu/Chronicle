@@ -58,8 +58,8 @@ final class SecondBrainViewModel {
         let item = BrainItem(
             type: formType,
             title: formTitle,
-            content: formType != .link && !formContent.isEmpty ? formContent : nil,
-            url: formType == .link ? formURL : nil,
+            content: formContent.isBlank ? nil : formContent,
+            url: formURL.isBlank ? nil : formURL.trimmingCharacters(in: .whitespaces),
             tags: tags
         )
         context.insert(item)
@@ -114,6 +114,7 @@ final class SecondBrainViewModel {
     }
 
     func delete(_ item: BrainItem, context: ModelContext) throws {
+        context.deleteTimelineEvents(for: item.id)
         context.delete(item)
         try context.save()
         load(context: context)

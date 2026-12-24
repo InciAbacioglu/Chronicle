@@ -69,7 +69,7 @@ struct AvatarView: View {
             [Color(hex: "F59E0B"), Color(hex: "EF4444")],
             [Color(hex: "EC4899"), Color(hex: "8B5CF6")],
         ]
-        let index = abs(name.hashValue) % palettes.count
+        let index = name.unicodeScalars.reduce(0) { $0 + Int($1.value) } % palettes.count   // hashValue changes on every launch
         return palettes[index]
     }
 }

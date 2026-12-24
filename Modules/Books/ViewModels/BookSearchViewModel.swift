@@ -35,29 +35,40 @@ final class BookSearchViewModel {
 
     func performSearch(reset: Bool) async {
         if reset { page = 0; results = []; hasMore = true }
-        guard hasMore, !isSearching, !query.isBlank else { return }
+        // A new query takes over from the one still running; only paging has to wait.
+        guard hasMore, reset || !isSearching, !query.isBlank else { return }
+        let asked = query
 
         isSearching = true
         errorMessage = nil
 
         do {
-            let newItems = try await service.search(query: query, maxResults: 20, startIndex: page * 20)
+            let newItems = try await findBooks(asked, startIndex: page * 20)
+            guard asked == query else { return }
             if newItems.isEmpty { hasMore = false }
-            results = reset ? newItems : results + newItems
+            let known = Set(results.map(\.id))
+            results += newItems.filter { !known.contains($0.id) }
             page += 1
             hasSearched = true
+        } catch is CancellationError {
+            return
         } catch {
+            guard asked == query else { return }
             errorMessage = (error as? APIError)?.localizedDescription ?? error.localizedDescription
         }
 
         isSearching = false
     }
 
-    func loadMore() async {
-        await performSearch(reset: false)
+    private func findBooks(_ text: String, startIndex: Int) async throws -> [GoogleBookItem] {
+        if service.isConfigured,
+           let found = try? await service.search(query: text, startIndex: startIndex), !found.isEmpty {
+            return found
+        }
+        return try await OpenLibraryService.shared.search(query: text, offset: startIndex)
     }
 
-    var isSearchByISBN: Bool {
-        query.range(of: #"^\d{10,13}$"#, options: .regularExpression) != nil
+    func loadMore() async {
+        await performSearch(reset: false)
     }
 }

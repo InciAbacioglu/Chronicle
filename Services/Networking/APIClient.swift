@@ -53,7 +53,7 @@ final class APIClient {
         queryItems: [URLQueryItem] = [],
         cachePolicy: URLRequest.CachePolicy = .returnCacheDataElseLoad
     ) async throws -> T {
-        var components         = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        guard var components   = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw APIError.invalidURL }
         if !queryItems.isEmpty {
             components.queryItems = (components.queryItems ?? []) + queryItems
         }
@@ -102,6 +102,10 @@ final class APIClient {
 
         } catch let error as APIError {
             throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch {
             if retries > 0 {
                 try await Task.sleep(for: .milliseconds(500))

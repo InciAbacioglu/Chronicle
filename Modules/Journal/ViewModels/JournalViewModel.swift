@@ -17,7 +17,9 @@ final class JournalViewModel {
     var editorTitle       = ""
     var editorMood: MoodType? = nil
     var editorLocation    = ""
-    var isSaving          = false
+    var editorIsPrivate   = false
+
+    static let privateByDefaultKey = "chronicle.defaultJournalPrivate"
 
     // MARK: - Computed
     var todayEntry: JournalEntry? {
@@ -33,8 +35,7 @@ final class JournalViewModel {
     }
 
     var thisMonthWordCount: Int {
-        let start = Calendar.current.date(from: Calendar.current.dateComponents([.year, .month], from: .now))!
-        return entries.filter { $0.date >= start }.reduce(0) { $0 + $1.wordCount }
+        entries.filter { Calendar.current.isDate($0.date, equalTo: .now, toGranularity: .month) }.reduce(0) { $0 + $1.wordCount }
     }
 
     var totalEntries: Int { entries.count }
@@ -74,6 +75,7 @@ final class JournalViewModel {
 
     // MARK: - Save
     func saveEntry(context: ModelContext) throws {
+        let isNew = editingEntry == nil
         let entry: JournalEntry
 
         if let existing = editingEntry {
@@ -83,8 +85,14 @@ final class JournalViewModel {
             existing.moodIntensity = editorMood?.intensity
             existing.wordCount     = editorContent.wordCount
             existing.updatedAt     = .now
-            if !editorLocation.isBlank { existing.locationName = editorLocation }
+            existing.locationName  = editorLocation.isBlank ? nil : editorLocation
+            existing.isPrivate     = editorIsPrivate
             entry = existing
+            for event in context.timelineEvents(for: existing.id) {
+                event.isPrivate = editorIsPrivate
+                event.title     = editorTitle.isBlank ? "Journal Entry" : editorTitle
+                event.subtitle  = editorMood.map { "\($0.emoji) \($0.label)" }
+            }
         } else {
             entry                  = JournalEntry(date: selectedDate, content: editorContent)
             entry.title            = editorTitle.isBlank ? nil : editorTitle
@@ -92,6 +100,7 @@ final class JournalViewModel {
             entry.moodIntensity    = editorMood?.intensity
             entry.wordCount        = editorContent.wordCount
             if !editorLocation.isBlank { entry.locationName = editorLocation }
+            entry.isPrivate        = editorIsPrivate
             context.insert(entry)
 
             // Timeline event
@@ -101,7 +110,8 @@ final class JournalViewModel {
                 sourceEntityID: entry.id,
                 eventType: .journalEntry,
                 title: editorTitle.isBlank ? "Journal Entry" : editorTitle,
-                subtitle: editorMood.map { "\($0.emoji) \($0.label)" }
+                subtitle: editorMood.map { "\($0.emoji) \($0.label)" },
+                isPrivate: editorIsPrivate
             )
             context.insert(event)
         }
@@ -113,7 +123,7 @@ final class JournalViewModel {
         ChronicleAnimations.notification(.success)
 
         // Award XP and track quests for new entries only
-        if editingEntry == nil {
+        if isNew {
             if let profile = try? context.fetch(FetchDescriptor<UserProfile>()).first {
                 XPService.shared.award(.journalEntry, to: profile, context: context)
                 XPService.shared.checkJournalAchievements(streak: longestStreak, profile: profile, context: context)
@@ -126,6 +136,7 @@ final class JournalViewModel {
 
     // MARK: - Delete
     func delete(_ entry: JournalEntry, context: ModelContext) throws {
+        context.deleteTimelineEvents(for: entry.id)
         context.delete(entry)
         try context.save()
         load(context: context)
@@ -139,6 +150,7 @@ final class JournalViewModel {
         editorTitle     = entry?.title ?? ""
         editorMood      = entry?.moodType
         editorLocation  = entry?.locationName ?? ""
+        editorIsPrivate = entry?.isPrivate ?? UserDefaults.standard.bool(forKey: Self.privateByDefaultKey)
         showEditor      = true
     }
 

@@ -65,15 +65,52 @@ final class Habit {
         completions.map { $0.completedAt.startOfDay }
     }
 
-    func recalculateStreak() {
-        var current = 0
-        var date = Date.now.startOfDay
-        while isCompleted(on: date) {
-            current += 1
-            date = Calendar.current.date(byAdding: .day, value: -1, to: date) ?? date
+    // MARK: - Schedule
+
+    /// Custom habits are only due on their chosen days; the others can be done any day.
+    func isScheduled(on date: Date) -> Bool {
+        guard habitFrequency == .custom, !customDays.isEmpty else { return true }
+        return customDays.contains(Calendar.current.component(.weekday, from: date) - 1)
+    }
+
+    /// Whether the habit still belongs on the list for `date`.
+    func isDue(on date: Date) -> Bool {
+        if isCompleted(on: date) { return true }
+        guard habitFrequency == .weekly else { return isScheduled(on: date) }
+        return !completions.contains {
+            Calendar.current.isDate($0.completedAt, equalTo: date, toGranularity: .weekOfYear)
         }
-        streak = current
-        if current > longestStreak { longestStreak = current }
+    }
+
+    // MARK: - Streak
+
+    var streakUnit: String { habitFrequency == .weekly ? "week" : "day" }
+
+    /// Works the streak out from the completions themselves. Today (or this week) only counts
+    /// once it's done, but leaving it open doesn't break the streak yet.
+    func recalculateStreak(asOf now: Date = .now) {
+        let cal = Calendar.current
+        let step: Calendar.Component = habitFrequency == .weekly ? .weekOfYear : .day
+        func bucket(_ date: Date) -> Date { cal.dateInterval(of: step, for: date)?.start ?? date.startOfDay }
+
+        let done = Set(completions.map { bucket($0.completedAt) })
+        totalCompletions = completions.count
+        guard var cursor = done.min() else { streak = 0; longestStreak = 0; return }
+
+        let last = bucket(now)
+        var run = 0, best = 0
+        while cursor <= last {
+            if done.contains(cursor) {
+                run += 1
+                best = max(best, run)
+            } else if cursor != last && (step == .weekOfYear || isScheduled(on: cursor)) {
+                run = 0
+            }
+            guard let next = cal.date(byAdding: step, value: 1, to: cursor) else { break }
+            cursor = bucket(next)
+        }
+        streak = run
+        longestStreak = best
     }
 }
 

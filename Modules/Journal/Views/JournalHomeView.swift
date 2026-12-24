@@ -4,6 +4,7 @@ import SwiftData
 struct JournalHomeView: View {
     @State private var vm = JournalViewModel()
     @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var appState
 
     var body: some View {
         NavigationStack {
@@ -38,6 +39,12 @@ struct JournalHomeView: View {
                     .presentationCornerRadius(ChronicleSpacing.largeRadius)
             }
             .onAppear { vm.load(context: context) }
+            .task(id: appState.journalEditorRequested) {
+                guard appState.journalEditorRequested else { return }
+                appState.journalEditorRequested = false
+                vm.load(context: context)
+                vm.openEditor(entry: vm.todayEntry)
+            }
         }
     }
 
@@ -237,6 +244,7 @@ struct JournalEditorView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @FocusState private var contentFocused: Bool
+    @State private var confirmDelete = false
 
     var body: some View {
         NavigationStack {
@@ -319,6 +327,23 @@ struct JournalEditorView: View {
                     .padding(ChronicleSpacing.m)
                     .background(Color(uiColor: .secondarySystemGroupedBackground),
                                 in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    Toggle(isOn: $vm.editorIsPrivate) {
+                        Label("Private", systemImage: vm.editorIsPrivate ? "lock.fill" : "lock.open")
+                            .font(.system(size: 14))
+                    }
+                    .tint(ChronicleColors.journal)
+
+                    if let entry = vm.editingEntry {
+                        Button("Delete Entry", role: .destructive) { confirmDelete = true }
+                            .confirmationDialog("Delete this entry?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                                Button("Delete", role: .destructive) {
+                                    vm.clearEditor()
+                                    try? vm.delete(entry, context: context)
+                                    dismiss()
+                                }
+                            }
+                    }
                 }
                 .padding(ChronicleSpacing.pageHorizontal)
                 .padding(.bottom, ChronicleSpacing.xl4)

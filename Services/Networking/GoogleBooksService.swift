@@ -52,7 +52,7 @@ struct GoogleBookItem: Decodable, Identifiable {
             pageCount: volumeInfo.pageCount,
             desc:      volumeInfo.description
         )
-        book.googleBooksID = id
+        if id.hasPrefix("/works/") { book.openLibraryID = id } else { book.googleBooksID = id }
         book.isbn          = volumeInfo.isbn
         book.genres        = volumeInfo.categories ?? []
         book.publishedDate = volumeInfo.publishedDate
@@ -67,6 +67,8 @@ final class GoogleBooksService {
     private let client = APIClient.shared
     private init() {}
 
+    var isConfigured: Bool { APIConfiguration.googleBooksAPIKey != nil }
+
     private var baseURL: URL { URL(string: APIConfiguration.googleBooksBase)! }
 
     // MARK: - Search
@@ -79,31 +81,10 @@ final class GoogleBooksService {
                 URLQueryItem(name: "q",          value: query),
                 URLQueryItem(name: "maxResults",  value: String(maxResults)),
                 URLQueryItem(name: "startIndex",  value: String(startIndex)),
-                URLQueryItem(name: "langRestrict",value: "en"),
                 URLQueryItem(name: "printType",   value: "books"),
                 URLQueryItem(name: "key",         value: APIConfiguration.googleBooksAPIKey),
             ]
         )
         return response.items ?? []
-    }
-
-    // MARK: - Fetch by ISBN
-    func fetchByISBN(_ isbn: String) async throws -> GoogleBookItem? {
-        let response: GoogleBooksResponse = try await client.get(
-            url: baseURL.appendingPathComponent("volumes"),
-            queryItems: [
-                URLQueryItem(name: "q",   value: "isbn:\(isbn)"),
-                URLQueryItem(name: "key", value: APIConfiguration.googleBooksAPIKey),
-            ]
-        )
-        return response.items?.first
-    }
-
-    // MARK: - Fetch by ID
-    func fetchByID(_ googleID: String) async throws -> GoogleBookItem {
-        try await client.get(
-            url: baseURL.appendingPathComponent("volumes").appendingPathComponent(googleID),
-            queryItems: [URLQueryItem(name: "key", value: APIConfiguration.googleBooksAPIKey)]
-        )
     }
 }

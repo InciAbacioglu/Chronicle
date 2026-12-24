@@ -12,6 +12,7 @@ final class MediaSearchViewModel {
     var animeResults: [AniListMedia] = []
     var isSearching = false
     var hasSearched = false
+    var errorMessage: String?
     var addedIDs:   Set<String> = []
 
     private var task: Task<Void, Never>? = nil
@@ -52,23 +53,42 @@ final class MediaSearchViewModel {
 
     func search() async {
         guard !query.isBlank else { return }
+        let asked = query, type = activeType
         isSearching = true
-
-        switch activeType {
-        case .movies:
-            movieResults = (try? await TMDBService.shared.searchMovies(query: query)) ?? []
-        case .shows:
-            showResults  = (try? await TMDBService.shared.searchTV(query: query)) ?? []
-        case .anime:
-            animeResults = (try? await AniListService.shared.searchAnime(query: query)) ?? []
+        errorMessage = nil
+        do {
+            switch type {
+            case .movies:
+                let found = TMDBService.shared.isConfigured
+                    ? try await TMDBService.shared.searchMovies(query: asked)
+                    : try await OpenMediaService.shared.searchMovies(query: asked)
+                guard asked == query, type == activeType else { return }
+                movieResults = found
+            case .shows:
+                let found = TMDBService.shared.isConfigured
+                    ? try await TMDBService.shared.searchTV(query: asked)
+                    : try await OpenMediaService.shared.searchShows(query: asked)
+                guard asked == query, type == activeType else { return }
+                showResults = found
+            case .anime:
+                let found = try await AniListService.shared.searchAnime(query: asked)
+                guard asked == query, type == activeType else { return }
+                animeResults = found
+            }
+            hasSearched = true
+        } catch is CancellationError {
+            return
+        } catch {
+            guard asked == query, type == activeType else { return }
+            errorMessage = error.localizedDescription
         }
-
-        hasSearched = true
         isSearching = false
     }
 
     func clearResults() {
         movieResults = []; showResults = []; animeResults = []
         hasSearched  = false
+        errorMessage = nil
+        isSearching  = false
     }
 }

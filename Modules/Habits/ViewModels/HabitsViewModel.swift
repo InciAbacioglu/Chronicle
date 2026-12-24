@@ -17,11 +17,13 @@ final class HabitsViewModel {
     var newFrequency = HabitFrequency.daily
     var newCategory  = ""
     var newReminder: Date? = nil
-    var newTargetCount = 1
+    var newCustomDays: Set<Int> = [1, 2, 3, 4, 5]   // 0 = Sunday
 
     // MARK: - Stats
-    var todayCompleted:   Int { habits.filter(\.isCompletedToday).count }
-    var todayTotal:       Int { habits.filter { !$0.isArchived }.count }
+    var todayHabits:      [Habit] { activeHabits.filter { $0.isDue(on: .now) } }
+    var laterHabits:      [Habit] { activeHabits.filter { !$0.isDue(on: .now) } }
+    var todayCompleted:   Int { todayHabits.filter(\.isCompletedToday).count }
+    var todayTotal:       Int { todayHabits.count }
     var todayProgress:    Double { todayTotal > 0 ? Double(todayCompleted) / Double(todayTotal) : 0 }
     var longestStreak:    Int { habits.map(\.longestStreak).max() ?? 0 }
     var totalCompletions: Int { habits.reduce(0) { $0 + $1.totalCompletions } }
@@ -32,113 +34,123 @@ final class HabitsViewModel {
     // MARK: - Load
     func load(context: ModelContext) {
         do {
-            habits = try context.fetch(FetchDescriptor<Habit>(sortBy: [SortDescriptor(\.order)]))
+            habits = try context.fetch(FetchDescriptor<Habit>(sortBy: [SortDescriptor(\.order), SortDescriptor(\.createdAt)]))
+            habits.forEach { $0.recalculateStreak() }
         } catch { print("Habits load error:", error) }
     }
 
     // MARK: - Complete today
     func toggleToday(_ habit: Habit, context: ModelContext) throws {
-        let wasCompleted = habit.isCompletedToday
         if habit.isCompletedToday {
-            // Undo: remove today's completions
-            let todayStart = Date.now.startOfDay
-            let todayEnd   = Calendar.current.date(byAdding: .day, value: 1, to: todayStart)!
-            let toDelete   = habit.completions.filter { $0.completedAt >= todayStart && $0.completedAt < todayEnd }
-            toDelete.forEach { context.delete($0) }
-            habit.streak = max(0, habit.streak - 1)
+            try undoToday(habit, context: context)
         } else {
-            let completion = HabitCompletion(habitID: habit.id)
-            context.insert(completion)
-            habit.totalCompletions += 1
-            habit.recalculateStreak()
-
-            // Timeline event
-            let event = TimelineEvent(
-                sourceModuleID: "habits",
-                sourceEntityID: habit.id,
-                eventType: .habitCompleted,
-                title: "Completed “\(habit.name)”"
-            )
-            context.insert(event)
-
-            // Milestone events + streak XP bonuses
-            let streakXP: XPAward? = habit.streak == 7   ? .habitStreak7
-                                   : habit.streak == 30  ? .habitStreak30
-                                   : habit.streak == 100 ? .habitStreak100
-                                   : nil
-            if streakXP != nil || habit.streak == 365 {
-                let streakEvent = TimelineEvent(
-                    sourceModuleID: "habits",
-                    sourceEntityID: habit.id,
-                    eventType: .habitStreak,
-                    title: "\(habit.streak)-Day Streak: \(habit.name)! 🔥"
-                )
-                context.insert(streakEvent)
-                ChronicleHapticsEngine.shared.playStreakMilestone()
-            }
-            if let bonus = streakXP,
-               let profile = try? context.fetch(FetchDescriptor<UserProfile>()).first {
-                XPService.shared.award(bonus, to: profile, context: context)
-            }
+            try completeToday(habit, context: context)
         }
-
-        try context.save()
         load(context: context)
 
-        // Award XP when completing (not when undoing)
-        if !wasCompleted {
-            if let profile = try? context.fetch(FetchDescriptor<UserProfile>()).first {
-                XPService.shared.award(.habitCompleted, to: profile, context: context)
-                XPService.shared.checkHabitsAchievements(
-                    maxStreak: habits.map(\.streak).max() ?? 0,
-                    profile: profile, context: context
-                )
-            }
-            // Track daily quest progress
-            let completedToday = habits.filter(\.isCompletedToday).count
-            DailyQuestService.shared.trackProgress(type: "log_habit", by: 1, context: context)
-            DailyQuestService.shared.trackProgress(type: "complete_habit", by: 1, context: context)
-            if completedToday >= 5 {
-                DailyQuestService.shared.trackProgress(type: "five_habits", by: 1, context: context)
-            }
-            // Perfect day check — fires at most once per day
-            XPService.shared.checkPerfectDay(context: context)
+        let done = todayCompleted
+        for type in ["log_habit", "complete_habit", "five_habits"] {
+            DailyQuestService.shared.setProgress(type: type, to: done, context: context)
         }
     }
 
-    // MARK: - Create habit
-    func createHabit(context: ModelContext) throws {
-        guard !newName.isBlank else { return }
+    private func completeToday(_ habit: Habit, context: ModelContext) throws {
+        let previousBest = habit.longestStreak
+        habit.completions.append(HabitCompletion(habitID: habit.id))
+        habit.recalculateStreak()
 
-        let habit              = Habit(name: newName, icon: newIcon, colorHex: newColorHex, frequency: newFrequency)
-        habit.category         = newCategory.isBlank ? nil : newCategory
-        habit.reminderTime     = newReminder
-        habit.targetCount      = newTargetCount
-        habit.order            = habits.count
+        context.insert(TimelineEvent(
+            sourceModuleID: "habits", sourceEntityID: habit.id,
+            eventType: .habitCompleted, title: "Completed “\(habit.name)”"))
 
-        context.insert(habit)
+        // Streak bonuses are paid once, the first time this habit gets that far.
+        let isRecord = habit.longestStreak > previousBest
+        if isRecord, [7, 30, 100, 365].contains(habit.streak) {
+            context.insert(TimelineEvent(
+                sourceModuleID: "habits", sourceEntityID: habit.id, eventType: .habitStreak,
+                title: "\(habit.streak)-\(habit.streakUnit) streak: \(habit.name) 🔥"))
+            ChronicleHapticsEngine.shared.playStreakMilestone()
+        }
         try context.save()
+
+        guard let profile = context.userProfile else { return }
+        XPService.shared.award(.habitCompleted, to: profile, context: context)
+        if isRecord {
+            switch habit.streak {
+            case 7:   XPService.shared.award(.habitStreak7, to: profile, context: context)
+            case 30:  XPService.shared.award(.habitStreak30, to: profile, context: context)
+            case 100: XPService.shared.award(.habitStreak100, to: profile, context: context)
+            default:  break
+            }
+        }
+        if habit.habitFrequency != .weekly {
+            XPService.shared.checkHabitsAchievements(maxStreak: habit.streak, profile: profile, context: context)
+        }
+        XPService.shared.checkPerfectDay(context: context)
+    }
+
+    private func undoToday(_ habit: Habit, context: ModelContext) throws {
+        let today = habit.completions.filter { $0.completedAt.isToday }
+        habit.completions.removeAll { $0.completedAt.isToday }
+        today.forEach { context.delete($0) }
+        habit.recalculateStreak()
+        context.timelineEvents(for: habit.id)
+            .filter { $0.date.isToday && $0.eventType == TimelineEventType.habitCompleted.rawValue }
+            .forEach { context.delete($0) }
+        try context.save()
+        if let profile = context.userProfile {
+            XPService.shared.revoke(.habitCompleted, from: profile, context: context)
+        }
+    }
+
+    // MARK: - Create and edit
+    func startAdding() {
+        resetForm()
+        showAddHabit = true
+    }
+
+    func startEditing(_ habit: Habit) {
+        editingHabit  = habit
+        newName       = habit.name
+        newIcon       = habit.icon
+        newColorHex   = habit.colorHex
+        newFrequency  = habit.habitFrequency
+        newCustomDays = Set(habit.customDays)
+        newCategory   = habit.category ?? ""
+        newReminder   = habit.reminderTime
+        showAddHabit  = true
+    }
+
+    var isFormValid: Bool {
+        !newName.isBlank && (newFrequency != .custom || !newCustomDays.isEmpty)
+    }
+
+    func saveHabit(context: ModelContext) throws {
+        guard isFormValid else { return }
+        let habit = editingHabit ?? Habit(name: newName)
+        habit.name         = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        habit.icon         = newIcon
+        habit.colorHex     = newColorHex
+        habit.frequency    = newFrequency.rawValue
+        habit.customDays   = newFrequency == .custom ? newCustomDays.sorted() : []
+        habit.category     = newCategory.isBlank ? nil : newCategory
+        habit.reminderTime = newReminder
+        if editingHabit == nil {
+            habit.order = (habits.map(\.order).max() ?? -1) + 1
+            context.insert(habit)
+        }
+        try context.save()
+        updateNotification(for: habit)
         load(context: context)
-        scheduleNotification(for: habit)
         resetForm()
         showAddHabit = false
         ChronicleAnimations.notification(.success)
     }
 
-    // MARK: - Update reminder
-    func updateReminder(_ time: Date?, for habit: Habit, context: ModelContext) throws {
-        habit.reminderTime = time
-        try context.save()
-        if let time {
-            Task { await HabitNotificationService.shared.schedule(habit: habit, at: time) }
-        } else {
-            HabitNotificationService.shared.cancel(habitID: habit.id.uuidString)
-        }
-    }
-
     // MARK: - Delete
     func delete(_ habit: Habit, context: ModelContext) throws {
         HabitNotificationService.shared.cancel(habitID: habit.id.uuidString)
+        context.deleteTimelineEvents(for: habit.id)
         context.delete(habit)
         try context.save()
         load(context: context)
@@ -152,14 +164,22 @@ final class HabitsViewModel {
         load(context: context)
     }
 
-    // MARK: - Refresh all notifications (call on app launch)
-    func refreshAllNotifications() {
-        Task { await HabitNotificationService.shared.scheduleAll(habits: habits) }
+    func unarchive(_ habit: Habit, context: ModelContext) throws {
+        habit.isArchived = false
+        try context.save()
+        updateNotification(for: habit)
+        load(context: context)
     }
 
-    private func scheduleNotification(for habit: Habit) {
-        guard let time = habit.reminderTime else { return }
-        Task { await HabitNotificationService.shared.schedule(habit: habit, at: time) }
+    private func updateNotification(for habit: Habit) {
+        guard let time = habit.reminderTime else {
+            HabitNotificationService.shared.cancel(habitID: habit.id.uuidString)
+            return
+        }
+        Task {
+            guard await HabitNotificationService.shared.requestPermission() else { return }
+            await HabitNotificationService.shared.schedule(habit: habit, at: time)
+        }
     }
 
     // MARK: - Heatmap data
@@ -168,20 +188,21 @@ final class HabitsViewModel {
         var result: [Date: Double] = [:]
         let today = Date.now.startOfDay
         for offset in 0..<140 {
-            let day = Calendar.current.date(byAdding: .day, value: -offset, to: today)!
+            guard let day = Calendar.current.date(byAdding: .day, value: -offset, to: today) else { continue }
             result[day] = completionDates.contains(day) ? 1.0 : 0.0
         }
         return result
     }
 
-    private func resetForm() {
+    func resetForm() {
+        editingHabit   = nil
         newName        = ""
         newIcon        = "circle.fill"
         newColorHex    = "8B5CF6"
         newFrequency   = .daily
         newCategory    = ""
         newReminder    = nil
-        newTargetCount = 1
+        newCustomDays  = [1, 2, 3, 4, 5]
     }
 
     // MARK: - Icon picker options

@@ -10,13 +10,15 @@ struct CustomTabBar: View {
     @Namespace private var namespace
     @Environment(AppState.self) private var appState
 
-    private let displayTabs: [AppState.Tab] = [.timeline, .library, .social, .me]
+    private let displayTabs: [AppState.Tab] = Features.social
+        ? [.timeline, .library, .social, .me]
+        : [.timeline, .library, .insights, .me]
 
     var body: some View {
         HStack(spacing: 0) {
             ForEach(displayTabs, id: \.rawValue) { tab in
-                if tab.rawValue == AppState.Tab.social.rawValue {
-                    // Insert FAB between library and social
+                if tab == displayTabs[2] {
+                    // The capture button sits in the middle
                     captureFAB
                     tabItem(tab)
                 } else {
@@ -76,6 +78,7 @@ struct CustomTabBar: View {
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     // MARK: - Capture FAB
@@ -102,6 +105,7 @@ struct CustomTabBar: View {
             }
         }
         .buttonStyle(ScaleButtonStyle())
+        .accessibilityLabel("Capture")
         .frame(maxWidth: .infinity)
         .offset(y: -8)  // Lifts FAB above the tab bar
     }

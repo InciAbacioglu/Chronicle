@@ -23,7 +23,7 @@ public enum ReadingStatus: String, Codable, CaseIterable, Identifiable {
     public var icon: String {
         switch self {
         case .wantToRead: return "bookmark"
-        case .reading:    return "book.open"
+        case .reading:    return "book"
         case .read:       return "checkmark.circle.fill"
         case .dnf:        return "xmark.circle"
         }
@@ -332,6 +332,7 @@ public enum TimelineEventType: String, Codable, CaseIterable, Identifiable {
     case journalEntry      = "journalEntry"
     case habitCompleted    = "habitCompleted"
     case habitStreak       = "habitStreak"
+    case mediaAdded        = "mediaAdded"
     case goalCreated       = "goalCreated"
     case goalCompleted     = "goalCompleted"
     case milestone         = "milestone"
@@ -346,7 +347,7 @@ public enum TimelineEventType: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .bookStarted, .bookFinished, .bookRated, .readingSession:
             return "books"
-        case .movieWatched, .showCompleted, .episodeWatched:
+        case .mediaAdded, .movieWatched, .showCompleted, .episodeWatched:
             return "entertainment"
         case .journalEntry:
             return "journal"
@@ -368,7 +369,8 @@ public enum TimelineEventType: String, Codable, CaseIterable, Identifiable {
         case .bookStarted:       return "book"
         case .bookFinished:      return "book.closed.fill"
         case .bookRated:         return "star.fill"
-        case .readingSession:    return "book.open"
+        case .readingSession:    return "text.book.closed"
+        case .mediaAdded:        return "plus.rectangle.on.rectangle"
         case .movieWatched:      return "film.fill"
         case .showCompleted:     return "tv.fill"
         case .episodeWatched:    return "play.rectangle.fill"

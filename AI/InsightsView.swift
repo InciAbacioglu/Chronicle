@@ -12,7 +12,8 @@ struct Insight: Identifiable {
     let moduleID: String?
 }
 
-// MARK: - AI Insights Engine (local, pattern-based)
+// MARK: - Insights Engine
+// Simple rules over the data on the phone. Nothing here may claim more than the data shows.
 
 @MainActor
 final class InsightsEngine {
@@ -30,7 +31,7 @@ final class InsightsEngine {
         var insights: [Insight] = []
         let cal = Calendar.current
         let now = Date.now
-        let weekAgo = cal.date(byAdding: .day, value: -7, to: now)!
+        let weekAgo = now.addingTimeInterval(-7 * 86_400)
 
         // ── Reading pace ──
         let recentSessions = books.flatMap(\.sessions).filter { $0.startedAt >= weekAgo }
@@ -51,10 +52,11 @@ final class InsightsEngine {
         }
 
         // ── Habit momentum ──
+        let habits = habits.filter { !$0.isArchived }
         let topHabit = habits.max(by: { $0.streak < $1.streak })
         if let h = topHabit, h.streak >= 3 {
             insights.append(Insight(icon: "flame.fill", color: ChronicleColors.habits,
-                title: "\(h.streak)-day streak 🔥",
+                title: "\(h.streak)-\(h.streakUnit) streak 🔥",
                 body: "“\(h.name)” is on fire. \(h.streak >= 7 ? "This streak is worth protecting — missing now resets your momentum." : "Keep it going to unlock your 7-day milestone.")",
                 moduleID: "habits"))
         }
@@ -62,7 +64,7 @@ final class InsightsEngine {
         // Habits at risk (not done yet today, past 6pm)
         let hour = cal.component(.hour, from: now)
         if hour >= 18 {
-            let atRisk = habits.filter { !$0.isCompletedToday && $0.streak >= 3 }
+            let atRisk = habits.filter { $0.isDue(on: now) && !$0.isCompletedToday && $0.streak >= 3 }
             if !atRisk.isEmpty {
                 insights.append(Insight(icon: "exclamationmark.triangle.fill", color: .orange,
                     title: "\(atRisk.count) streak\(atRisk.count == 1 ? "" : "s") at risk today",
@@ -77,12 +79,12 @@ final class InsightsEngine {
         if weekFocusHours >= 5 {
             insights.append(Insight(icon: "timer", color: ChronicleColors.focus,
                 title: "\(String(format: "%.1f", weekFocusHours))h focused this week",
-                body: "You're in a deep work rhythm. Research shows \(Int(weekFocusHours))+ hours of focused work per week is correlated with significant creative output.",
+                body: "You finished \(weekFocusSessions.count) sessions in the last 7 days. That's a steady rhythm.",
                 moduleID: "focus"))
         } else if weekFocusHours < 1 && !focusSessions.isEmpty {
             insights.append(Insight(icon: "timer", color: ChronicleColors.focus,
                 title: "Focus time is low this week",
-                body: "You've only completed \(String(format: "%.0f", weekFocusHours * 60)) minutes of deep work. Even one 25-min Pomodoro per day adds up to 3h by Friday.",
+                body: "You've only completed \(String(format: "%.0f", weekFocusHours * 60)) minutes of deep work. One 25-minute session a day adds up to almost 3 hours in a week.",
                 moduleID: "focus"))
         }
 
@@ -95,7 +97,7 @@ final class InsightsEngine {
             if avgIntensity >= 0.7 {
                 insights.append(Insight(icon: "face.smiling.fill", color: ChronicleColors.journal,
                     title: "Great mood week!",
-                    body: "Your average mood this week is \(moodLabel(avgIntensity)). Chronicle's data shows your best mood days correlate with exercise habits. Keep the streak alive!",
+                    body: "Your average mood this week is \(moodLabel(avgIntensity)). Worth a look back at what went well.",
                     moduleID: "journal"))
             } else if avgIntensity < 0.4 {
                 insights.append(Insight(icon: "moon.fill", color: ChronicleColors.journal,
@@ -138,7 +140,7 @@ final class InsightsEngine {
         if recentWatching >= 4 {
             insights.append(Insight(icon: "popcorn.fill", color: ChronicleColors.entertainment,
                 title: "Watching \(recentWatching) shows at once",
-                body: "Juggling many shows can reduce how much you retain. Try finishing one before starting the next — your rating history agrees.",
+                body: "That's a lot to keep track of. Try finishing one before you start the next.",
                 moduleID: "entertainment"))
         }
 
@@ -233,7 +235,7 @@ struct InsightsView: View {
             .padding(.top, ChronicleSpacing.m)
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-        .navigationTitle("AI Insights")
+        .navigationTitle("Insights")
         .navigationBarTitleDisplayMode(.large)
         .task { await generateInsights() }
         .refreshable { await generateInsights() }
@@ -305,7 +307,7 @@ struct InsightsView: View {
             }
 
             if todayQuests.isEmpty {
-                Text("No quests yet — open the app tomorrow for a fresh set!")
+                Text("New quests appear here every day.")
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
                     .padding(ChronicleSpacing.cardPadding)

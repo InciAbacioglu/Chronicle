@@ -29,6 +29,7 @@ struct LifeWrappedView: View {
             guard let d = b.finishedAt else { return false }
             return Calendar.current.component(.year, from: d) == year
         }
+        .sorted { ($0.finishedAt ?? .distantPast) < ($1.finishedAt ?? .distantPast) }
     }
     private var yearMedia: [MediaItem] {
         mediaItems.filter { m in
@@ -47,13 +48,14 @@ struct LifeWrappedView: View {
             guard $0.goalStatus == .completed, let d = $0.completedAt else { return false }
             return Calendar.current.component(.year, from: d) == year
         }
+        .sorted { ($0.completedAt ?? .distantPast) < ($1.completedAt ?? .distantPast) }
     }
 
     // MARK: - Derived stats
     private var totalFocusHours: Double {
         Double(yearFocus.filter(\.wasCompleted).reduce(0) { $0 + $1.actualDuration }) / 3600
     }
-    private var bestHabitStreak: Int { habits.map(\.longestStreak).max() ?? 0 }
+    private var bestHabitStreak: Int { habits.filter { $0.habitFrequency != .weekly }.map(\.longestStreak).max() ?? 0 }
     private var totalPages: Int { yearBooks.reduce(0) { $0 + ($1.pageCount ?? 0) } }
     private var journaledDays: Int {
         Set(yearJournal.map { Calendar.current.startOfDay(for: $0.date) }).count
@@ -120,6 +122,8 @@ struct LifeWrappedView: View {
                 pageIndicator
                     .padding(.bottom, 52)
             }
+            .frame(maxWidth: .infinity)
+            .allowsHitTesting(false)
         }
         .statusBarHidden()
         .onAppear {
@@ -164,7 +168,8 @@ struct LifeWrappedView: View {
                 VStack(spacing: ChronicleSpacing.l) {
                     Text("✦")
                         .font(.system(size: 60))
-                    Text("\(year)")
+                        .foregroundStyle(.white)
+                    Text(String(year))
                         .font(.system(size: 80, weight: .black, design: .rounded))
                         .foregroundStyle(.white)
                     Text("Your Life, Wrapped")
@@ -268,7 +273,7 @@ struct LifeWrappedView: View {
                     wrappedStat(value: topMoodStr.capitalized, label: "most frequent mood")
 
                     // Tiny mood chart
-                    if yearJournal.count >= 3 {
+                    if moodMonthlyData().count >= 3 {
                         moodChart
                             .frame(height: 60)
                             .padding(.top, ChronicleSpacing.s)
@@ -418,6 +423,7 @@ struct LifeWrappedView: View {
                 VStack(spacing: ChronicleSpacing.l) {
                     Text("✦")
                         .font(.system(size: 48))
+                        .foregroundStyle(.white)
 
                     Text("Another year,\nanother chapter.")
                         .font(.system(size: 32, weight: .black, design: .rounded))
@@ -429,7 +435,7 @@ struct LifeWrappedView: View {
                         .foregroundStyle(.white.opacity(0.7))
                         .multilineTextAlignment(.center)
 
-                    Text("Chronicle · \(year)")
+                    Text("Chronicle · \(String(year))")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(.white.opacity(0.35))
                         .padding(.top, ChronicleSpacing.m)

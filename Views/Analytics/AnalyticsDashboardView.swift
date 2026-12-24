@@ -66,7 +66,7 @@ struct AnalyticsDashboardView: View {
             .padding(.horizontal, ChronicleSpacing.pageHorizontal)
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-        .navigationTitle("Insights")
+        .navigationTitle("Charts")
         .navigationBarTitleDisplayMode(.large)
     }
 
@@ -82,7 +82,8 @@ struct AnalyticsDashboardView: View {
 
     // MARK: - Date helpers
     private var periodStart: Date {
-        Calendar.current.date(byAdding: .day, value: -selectedPeriod.days, to: .now.startOfDay)!
+        // Today counts as one of the days.
+        Calendar.current.date(byAdding: .day, value: 1 - selectedPeriod.days, to: .now.startOfDay) ?? .now.startOfDay
     }
 
     private func daysInPeriod() -> [Date] {
@@ -96,12 +97,14 @@ struct AnalyticsDashboardView: View {
     // ================================================================
 
     private var moodDataPoints: [(date: Date, intensity: Double)] {
-        entries
-            .filter { $0.date >= periodStart }
-            .compactMap { entry -> (Date, Double)? in
-                guard let intensity = entry.moodIntensity ?? entry.moodType?.intensity else { return nil }
-                return (entry.date.startOfDay, intensity)
-            }
+        // One point per day: the average when a day has several entries.
+        var byDay: [Date: [Double]] = [:]
+        for entry in entries where entry.date >= periodStart {
+            guard let intensity = entry.moodIntensity ?? entry.moodType?.intensity else { continue }
+            byDay[entry.date.startOfDay, default: []].append(intensity)
+        }
+        return byDay
+            .map { ($0.key, $0.value.reduce(0, +) / Double($0.value.count)) }
             .sorted { $0.0 < $1.0 }
     }
 
@@ -222,16 +225,19 @@ struct AnalyticsDashboardView: View {
     }
 
     private var habitCompletionData: [HabitRateItem] {
-        habits.prefix(5).compactMap { habit in
-            let totalDays = selectedPeriod.days
-            var completed = 0
-            for offset in 0..<totalDays {
-                if let day = Calendar.current.date(byAdding: .day, value: -offset, to: .now) {
-                    if habit.isCompleted(on: day) { completed += 1 }
-                }
-            }
-            let rate = Double(completed) / Double(totalDays)
-            return HabitRateItem(habitName: habit.name, rate: rate, color: habit.colorHex)
+        habits.filter { !$0.isArchived }.prefix(5).compactMap { habit in
+            // Only days the habit was due count, and none from before it existed.
+            let firstDone = habit.completions.map(\.completedAt).min() ?? habit.createdAt
+            let start = max(periodStart, min(habit.createdAt, firstDone).startOfDay)
+            let days = (0..<selectedPeriod.days)
+                .compactMap { Calendar.current.date(byAdding: .day, value: -$0, to: .now) }
+                .filter { $0 >= start }
+            let done = days.filter { habit.isCompleted(on: $0) }.count
+            let due = habit.habitFrequency == .weekly
+                ? max(1, Int((Double(days.count) / 7).rounded()))
+                : days.filter { habit.isScheduled(on: $0) && !($0.isToday && !habit.isCompletedToday) }.count
+            guard due > 0 else { return nil }
+            return HabitRateItem(habitName: habit.name, rate: min(1, Double(done) / Double(due)), color: habit.colorHex)
         }
     }
 
@@ -249,7 +255,7 @@ struct AnalyticsDashboardView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .chartXScale(domain: 0...1)
+        .chartXScale(domain: 0...1.15)   // leaves room for the percentages
         .chartXAxis(.hidden)
         .frame(height: CGFloat(habitCompletionData.count) * 40 + 20)
     }
@@ -291,8 +297,8 @@ struct AnalyticsDashboardView: View {
             RuleMark(y: .value("Goal", 2.0))
                 .foregroundStyle(.secondary.opacity(0.5))
                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                .annotation(position: .trailing) {
-                    Text("2h").font(.system(size: 9)).foregroundStyle(.secondary)
+                .annotation(position: .top, alignment: .leading) {
+                    Text("2 h").font(.system(size: 9)).foregroundStyle(.secondary)
                 }
         }
         .chartXAxis {
@@ -335,24 +341,6 @@ struct AnalyticsDashboardView: View {
             }
             .chartLegend(position: .bottom, alignment: .center, spacing: 8)
             .frame(height: 180)
-
-            // Legend labels
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                ForEach(genreBreakdown) { slice in
-                    HStack(spacing: 6) {
-                        RoundedRectangle(cornerRadius: 3)
-                            .frame(width: 10, height: 10)
-                            .foregroundStyle(ChronicleColors.entertainment)
-                        Text(slice.genre)
-                            .font(.system(size: 12))
-                            .lineLimit(1)
-                        Spacer()
-                        Text("\(slice.count)")
-                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
         }
     }
 

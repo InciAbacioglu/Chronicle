@@ -17,6 +17,7 @@ struct PrimaryButton: View {
     }
 
     @Environment(AppState.self) private var appState
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Button(action: {
@@ -40,6 +41,7 @@ struct PrimaryButton: View {
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .disabled(isLoading)
+        .opacity(isEnabled ? 1 : 0.4)
         .buttonStyle(ScaleButtonStyle())
     }
 

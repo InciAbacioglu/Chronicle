@@ -41,8 +41,7 @@ final class HabitNotificationService {
         guard await isAuthorized else { return }
 
         // Cancel previous
-        let existingIDs = habits.map { identifier(for: $0.id.uuidString) }
-        center.removePendingNotificationRequests(withIdentifiers: existingIDs)
+        habits.forEach { cancel(habitID: $0.id.uuidString) }
 
         for habit in habits where !habit.isArchived {
             guard let reminderTime = habit.reminderTime else { continue }
@@ -53,14 +52,15 @@ final class HabitNotificationService {
     // MARK: - Schedule single habit
     func schedule(habit: Habit, at time: Date) async {
         guard await isAuthorized else { return }
+        cancel(habitID: habit.id.uuidString)
 
         let content = UNMutableNotificationContent()
         content.title = habit.name
-        content.body = streakMotivation(for: habit)
+        // The text is fixed when it is scheduled, so it can't mention the current streak.
+        content.body = "Time for today's check-in."
         content.sound = .default
         content.categoryIdentifier = "HABIT_REMINDER"
         content.userInfo = ["habitID": habit.id.uuidString]
-        content.badge = 1
 
         let components = Calendar.current.dateComponents([.hour, .minute], from: time)
 
@@ -70,7 +70,8 @@ final class HabitNotificationService {
             trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: true)
 
         case .weekly, .custom:
-            let days = habit.habitFrequency == .weekly ? [Calendar.current.component(.weekday, from: .now)] : habit.customDays.map { $0 + 1 }
+            let days = habit.habitFrequency == .weekly ? [Calendar.current.component(.weekday, from: habit.createdAt)]
+                : (habit.customDays.isEmpty ? Array(0...6) : habit.customDays).map { $0 + 1 }
             for weekday in days {
                 var comps = components
                 comps.weekday = weekday
@@ -95,7 +96,8 @@ final class HabitNotificationService {
 
     // MARK: - Cancel single habit
     func cancel(habitID: String) {
-        center.removePendingNotificationRequests(withIdentifiers: [identifier(for: habitID)])
+        let base = identifier(for: habitID)
+        center.removePendingNotificationRequests(withIdentifiers: [base] + (1...7).map { "\(base)-\($0)" })
     }
 
     // MARK: - Cancel all habit notifications
@@ -107,15 +109,27 @@ final class HabitNotificationService {
         center.removePendingNotificationRequests(withIdentifiers: habitIDs)
     }
 
-    // MARK: - Motivational body text
-    private func streakMotivation(for habit: Habit) -> String {
-        switch habit.streak {
-        case 0:       return "Start your streak today!"
-        case 1...6:   return "\(habit.streak)-day streak — keep it going!"
-        case 7...29:  return "\(habit.streak) days strong. Don't break the chain!"
-        case 30...:   return "\(habit.streak)-day streak! You're unstoppable."
-        default:      return "Time to complete your habit."
+    // MARK: - Focus sessions
+    private static let focusID = "focus-session-end"
+
+    /// Tells the user a session is over even when the app is in the background.
+    func scheduleFocusEnd(in seconds: Int, label: String) {
+        guard seconds > 0 else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "\(label) complete"
+        content.body = "Nice work. Time for a break."
+        content.sound = .default
+        let request = UNNotificationRequest(
+            identifier: Self.focusID, content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(seconds), repeats: false))
+        Task {
+            guard await requestPermission() else { return }
+            try? await center.add(request)
         }
+    }
+
+    func cancelFocusEnd() {
+        center.removePendingNotificationRequests(withIdentifiers: [Self.focusID])
     }
 }
 

@@ -16,6 +16,7 @@ struct MeView: View {
     @Environment(AppState.self) private var appState
     @State private var showSettings   = false
     @State private var showEditProfile = false
+    @State private var showWrapped = false
 
     private var profile: UserProfile? { profiles.first }
 
@@ -48,6 +49,7 @@ struct MeView: View {
                     }
                 }
             }
+            .fullScreenCover(isPresented: $showWrapped) { LifeWrappedView() }
             .sheet(isPresented: $showSettings) {
                 SettingsView()
                     .presentationDragIndicator(.visible)
@@ -91,9 +93,11 @@ struct MeView: View {
                 Text(profile?.displayName ?? "Your Name")
                     .font(.system(size: 22, weight: .bold, design: .rounded))
 
-                Text("@\(profile?.username ?? "username")")
-                    .font(ChronicleTypography.subheadline)
-                    .foregroundStyle(.secondary)
+                if Features.accounts, let username = profile?.username {
+                    Text("@\(username)")
+                        .font(ChronicleTypography.subheadline)
+                        .foregroundStyle(.secondary)
+                }
 
                 if let bio = profile?.bio, !bio.isEmpty {
                     Text(bio)
@@ -166,7 +170,7 @@ struct MeView: View {
     private var moduleSummaryCards: some View {
         VStack(spacing: ChronicleSpacing.m) {
             NavigationLink {
-                AchievementsPlaceholderView()
+                AchievementsView()
             } label: {
                 ChronicleCard(moduleColor: appState.accentColor) {
                     HStack {
@@ -177,7 +181,7 @@ struct MeView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Achievements")
                                 .font(.system(size: 15, weight: .semibold))
-                            Text("\(unlockedAchievements.count) of \(AchievementDefinition.all.count) unlocked")
+                            Text("\(unlockedAchievements.count) of \(AchievementDefinition.available.count) unlocked")
                                 .font(.system(size: 13))
                                 .foregroundStyle(.secondary)
                         }
@@ -197,7 +201,7 @@ struct MeView: View {
                 NavigationLink {
                     InsightsView()
                 } label: {
-                    meQuickCard(icon: "sparkles", label: "AI Insights", color: .indigo)
+                    meQuickCard(icon: "sparkles", label: "Insights", color: .indigo)
                 }
                 .buttonStyle(.plain)
 
@@ -210,8 +214,8 @@ struct MeView: View {
             }
             .padding(.horizontal, ChronicleSpacing.pageHorizontal)
 
-            NavigationLink {
-                LifeWrappedView()
+            Button {
+                showWrapped = true
             } label: {
                 ZStack {
                     LinearGradient(
@@ -226,7 +230,7 @@ struct MeView: View {
                             Text("✦ Life Wrapped")
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(.white.opacity(0.8))
-                            Text("Your \(Calendar.current.component(.year, from: .now)) in review")
+                            Text("Your \(String(Calendar.current.component(.year, from: .now))) in review")
                                 .font(.system(size: 17, weight: .bold, design: .rounded))
                                 .foregroundStyle(.white)
                         }
@@ -295,8 +299,8 @@ private struct StatCard: View {
     }
 }
 
-// MARK: - Real Achievements view
-struct AchievementsPlaceholderView: View {
+// MARK: - Achievements
+struct AchievementsView: View {
     @Query private var unlocked: [Achievement]
 
     private var unlockedIDs: Set<String> { Set(unlocked.map(\.achievementID)) }
@@ -315,7 +319,7 @@ struct AchievementsPlaceholderView: View {
                 HStack(spacing: ChronicleSpacing.m) {
                     achievementStatPill(
                         label: "Unlocked",
-                        value: "\(unlockedCount)/\(AchievementDefinition.all.count)",
+                        value: "\(unlockedCount)/\(AchievementDefinition.available.count)",
                         color: .indigo
                     )
                     achievementStatPill(
@@ -332,7 +336,7 @@ struct AchievementsPlaceholderView: View {
                     columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())],
                     spacing: ChronicleSpacing.xl
                 ) {
-                    ForEach(AchievementDefinition.all) { def in
+                    ForEach(AchievementDefinition.available) { def in
                         let isUnlocked = unlockedIDs.contains(def.id)
                         let unlockDate = unlocked.first(where: { $0.achievementID == def.id })?.unlockedAt
 

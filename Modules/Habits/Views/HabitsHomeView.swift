@@ -4,7 +4,7 @@ import SwiftData
 struct HabitsHomeView: View {
     @State private var vm = HabitsViewModel()
     @Environment(\.modelContext) private var context
-    @Namespace private var namespace
+    @State private var habitToDelete: Habit?
 
     var body: some View {
         NavigationStack {
@@ -24,7 +24,7 @@ struct HabitsHomeView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
                         ChronicleAnimations.impact(.light)
-                        vm.showAddHabit = true
+                        vm.startAdding()
                     } label: {
                         Image(systemName: "plus.circle.fill")
                             .font(.system(size: 20))
@@ -32,13 +32,23 @@ struct HabitsHomeView: View {
                     }
                 }
             }
-            .sheet(isPresented: $vm.showAddHabit, onDismiss: { vm.load(context: context) }) {
+            .sheet(isPresented: $vm.showAddHabit, onDismiss: {
+                vm.resetForm()
+                vm.load(context: context)
+            }) {
                 AddHabitSheet(vm: vm)
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
                     .presentationCornerRadius(ChronicleSpacing.largeRadius)
             }
             .onAppear { vm.load(context: context) }
+            .confirmationDialog("Delete this habit?", isPresented: Binding(
+                get: { habitToDelete != nil }, set: { if !$0 { habitToDelete = nil } }
+            ), titleVisibility: .visible, presenting: habitToDelete) { habit in
+                Button("Delete", role: .destructive) { try? vm.delete(habit, context: context) }
+            } message: { habit in
+                Text("“\(habit.name)” and its history will be deleted. Archive it instead to keep the history.")
+            }
         }
     }
 
@@ -94,33 +104,54 @@ struct HabitsHomeView: View {
     @ViewBuilder
     private var habitsList: some View {
         if vm.activeHabits.isEmpty {
-            EmptyStateView.habits { vm.showAddHabit = true }
+            EmptyStateView.habits { vm.startAdding() }
         } else {
-            VStack(spacing: ChronicleSpacing.s) {
-                ForEach(vm.activeHabits) { habit in
+            section(nil, vm.todayHabits)
+            section("Not due today", vm.laterHabits)
+        }
+        section("Archived", vm.archivedHabits)
+    }
+
+    @ViewBuilder
+    private func section(_ title: String?, _ habits: [Habit]) -> some View {
+        if !habits.isEmpty {
+            VStack(alignment: .leading, spacing: ChronicleSpacing.s) {
+                if let title { Text(title).sectionHeader() }
+                ForEach(habits.prefix(50)) { habit in
                     NavigationLink {
                         HabitDetailView(habit: habit, vm: vm)
                     } label: {
                         HabitRow(habit: habit, vm: vm)
                     }
                     .buttonStyle(.plain)
-                    .contextMenu {
-                        Button {
-                            try? vm.archive(habit, context: context)
-                        } label: {
-                            Label("Archive", systemImage: "archivebox")
-                        }
-
-                        Button(role: .destructive) {
-                            try? vm.delete(habit, context: context)
-                        } label: {
-                            Label("Delete", systemImage: "trash")
-                        }
+                    .contextMenu { HabitActions(habit: habit, vm: vm) { habitToDelete = habit } }
+                    // The row reads as one button, so VoiceOver can't reach the check mark by itself.
+                    .accessibilityAction(named: habit.isCompletedToday ? "Undo today" : "Mark as done") {
+                        if !habit.isArchived { try? vm.toggleToday(habit, context: context) }
                     }
+                    .opacity(habit.isArchived ? 0.6 : 1)
                     .slideIn()
                 }
             }
         }
+    }
+}
+
+// MARK: - Actions shared by the list and the detail screen
+struct HabitActions: View {
+    let habit: Habit
+    let vm: HabitsViewModel
+    let onDelete: () -> Void
+    @Environment(\.modelContext) private var context
+
+    var body: some View {
+        Button("Edit", systemImage: "pencil") { vm.startEditing(habit) }
+        if habit.isArchived {
+            Button("Unarchive", systemImage: "tray.and.arrow.up") { try? vm.unarchive(habit, context: context) }
+        } else {
+            Button("Archive", systemImage: "archivebox") { try? vm.archive(habit, context: context) }
+        }
+        Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
     }
 }
 
@@ -154,7 +185,7 @@ struct HabitRow: View {
 
                 HStack(spacing: ChronicleSpacing.xs) {
                     if habit.streak > 0 {
-                        Label("\(habit.streak)", systemImage: "flame.fill")
+                        Label("\(habit.streak) \(habit.streakUnit)\(habit.streak == 1 ? "" : "s")", systemImage: "flame.fill")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.orange)
                     } else {
@@ -174,15 +205,18 @@ struct HabitRow: View {
             Spacer()
 
             // Check button
-            CheckButton(
-                isChecked: habit.isCompletedToday,
-                color: color
-            ) {
-                withAnimation(ChronicleAnimations.springBouncy) { bouncing = true }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { bouncing = false }
-                try? vm.toggleToday(habit, context: context)
+            if !habit.isArchived {
+                CheckButton(
+                    isChecked: habit.isCompletedToday,
+                    color: color
+                ) {
+                    withAnimation(ChronicleAnimations.springBouncy) { bouncing = true }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { bouncing = false }
+                    try? vm.toggleToday(habit, context: context)
+                }
+                .scaleEffect(bouncing ? 1.2 : 1)
+                .accessibilityLabel(habit.isCompletedToday ? "\(habit.name), done" : "Mark \(habit.name) done")
             }
-            .scaleEffect(bouncing ? 1.2 : 1)
         }
         .padding(ChronicleSpacing.m)
         .background(
@@ -227,7 +261,10 @@ private struct CheckButton: View {
 // MARK: - Habit Detail View
 struct HabitDetailView: View {
     let habit: Habit
-    let vm: HabitsViewModel
+    @Bindable var vm: HabitsViewModel
+    @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmDelete = false
 
     private var color: Color { Color(hex: habit.colorHex) }
 
@@ -295,6 +332,21 @@ struct HabitDetailView: View {
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationTitle(habit.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Menu {
+                HabitActions(habit: habit, vm: vm) { confirmDelete = true }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+        }
+        .confirmationDialog("Delete this habit?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                dismiss()
+                try? vm.delete(habit, context: context)
+            }
+        } message: {
+            Text("Its history will be deleted too. Archive it instead to keep the history.")
+        }
     }
 
     private func statPill(icon: String, value: String, label: String, color: Color) -> some View {
@@ -322,20 +374,15 @@ struct AddHabitSheet: View {
             Form {
                 Section("Name & Icon") {
                     HStack {
-                        // Icon button
-                        Button {
-                            // Icon picker — simplified
-                        } label: {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(Color(hex: vm.newColorHex).opacity(0.15))
-                                    .frame(width: 44, height: 44)
-                                Image(systemName: vm.newIcon)
-                                    .font(.system(size: 20))
-                                    .foregroundStyle(Color(hex: vm.newColorHex))
-                            }
+                        // Preview of the icon and color picked below
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color(hex: vm.newColorHex).opacity(0.15))
+                                .frame(width: 44, height: 44)
+                            Image(systemName: vm.newIcon)
+                                .font(.system(size: 20))
+                                .foregroundStyle(Color(hex: vm.newColorHex))
                         }
-                        .buttonStyle(.plain)
 
                         TextField("Habit name", text: $vm.newName)
                             .font(.system(size: 16))
@@ -399,6 +446,8 @@ struct AddHabitSheet: View {
                         }
                     }
                     .pickerStyle(.segmented)
+
+                    if vm.newFrequency == .custom { dayPicker }
                 }
 
                 Section("Category (optional)") {
@@ -406,30 +455,58 @@ struct AddHabitSheet: View {
                 }
 
                 Section("Reminder") {
-                    Toggle("Daily reminder", isOn: Binding(
+                    Toggle("Reminder", isOn: Binding(
                         get: { vm.newReminder != nil },
                         set: { vm.newReminder = $0 ? Date() : nil }
                     ))
 
                     if vm.newReminder != nil {
-                        DatePicker("Time", selection: Binding($vm.newReminder)!, displayedComponents: .hourAndMinute)
+                        DatePicker("Time", selection: Binding(
+                            get: { vm.newReminder ?? .now },
+                            set: { vm.newReminder = $0 }
+                        ), displayedComponents: .hourAndMinute)
                     }
                 }
             }
-            .navigationTitle("New Habit")
+            .navigationTitle(vm.editingHabit == nil ? "New Habit" : "Edit Habit")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") {
-                        try? vm.createHabit(context: context)
+                    Button("Save") {
+                        try? vm.saveHabit(context: context)
                         dismiss()
                     }
-                    .disabled(vm.newName.isBlank)
+                    .disabled(!vm.isFormValid)
                     .fontWeight(.semibold)
                 }
+            }
+        }
+    }
+
+    // MARK: - Days for custom habits
+    private var dayPicker: some View {
+        let cal = Calendar.current
+        let order = (0..<7).map { (cal.firstWeekday - 1 + $0) % 7 }
+        return HStack {
+            ForEach(order, id: \.self) { day in
+                let isOn = vm.newCustomDays.contains(day)
+                Button {
+                    ChronicleAnimations.selection()
+                    if isOn { vm.newCustomDays.remove(day) } else { vm.newCustomDays.insert(day) }
+                } label: {
+                    Text(cal.veryShortWeekdaySymbols[day])
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(isOn ? .white : .secondary)
+                        .frame(width: 36, height: 36)
+                        .background(isOn ? Color(hex: vm.newColorHex) : Color(uiColor: .systemGray5), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity)
+                .accessibilityLabel(cal.weekdaySymbols[day])
+                .accessibilityAddTraits(isOn ? .isSelected : [])
             }
         }
     }

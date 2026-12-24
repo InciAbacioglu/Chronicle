@@ -4,6 +4,7 @@ struct MediaSearchView: View {
     let onAdd: (MediaItem) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var vm = MediaSearchViewModel()
+    @State private var showManual = false
 
     var body: some View {
         NavigationStack {
@@ -29,6 +30,15 @@ struct MediaSearchView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Add by hand") { showManual = true }
+                }
+            }
+            .sheet(isPresented: $showManual) {
+                ManualMediaSheet(title: vm.query, type: vm.activeType) { item in
+                    onAdd(item)
+                    dismiss()
                 }
             }
         }
@@ -113,7 +123,15 @@ struct MediaSearchView: View {
     // MARK: - Results
     @ViewBuilder
     private var resultsContent: some View {
-        if !vm.hasSearched && vm.query.isBlank {
+        if let message = vm.errorMessage {
+            ContentUnavailableView {
+                Label("Search didn't work", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text(message)
+            } actions: {
+                Button("Add by hand") { showManual = true }
+            }
+        } else if !vm.hasSearched && vm.query.isBlank {
             emptyPrompt
         } else if vm.hasSearched && vm.results == 0 && !vm.isSearching {
             noResults
@@ -196,8 +214,54 @@ struct MediaSearchView: View {
             Text("Try a different title or spelling.")
                 .font(.system(size: 14))
                 .foregroundStyle(.secondary)
+            Button("Add by hand") { showManual = true }
+                .foregroundStyle(ChronicleColors.entertainment)
             Spacer()
         }
+    }
+}
+
+// MARK: - Adding a title by hand
+private struct ManualMediaSheet: View {
+    @State var title: String
+    @State private var type: MediaType
+    @State private var episodes = ""
+    let onSave: (MediaItem) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    init(title: String, type: MediaSearchViewModel.MediaSearchType, onSave: @escaping (MediaItem) -> Void) {
+        _title = State(initialValue: title)
+        _type = State(initialValue: type == .movies ? .movie : type == .shows ? .tvShow : .anime)
+        self.onSave = onSave
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Title", text: $title)
+                Picker("Type", selection: $type) {
+                    ForEach(MediaType.allCases) { Text($0.label).tag($0) }
+                }
+                if type == .tvShow || type == .anime {
+                    TextField("Episodes (optional)", text: $episodes).keyboardType(.numberPad)
+                }
+            }
+            .navigationTitle("New Title")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add") {
+                        let item = MediaItem(title: title.trimmingCharacters(in: .whitespaces), type: type)
+                        if item.isSerial { item.totalEpisodes = Int(episodes).flatMap { $0 > 0 ? $0 : nil } }
+                        onSave(item)
+                        dismiss()
+                    }
+                    .disabled(title.isBlank)
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }
 
@@ -310,7 +374,7 @@ private struct AnimeResultRow: View {
 
                 HStack(spacing: ChronicleSpacing.xs) {
                     if let year = anime.startDate?.year {
-                        Text("\(year)")
+                        Text(String(year))
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                     }

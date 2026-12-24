@@ -4,7 +4,8 @@ import SwiftData
 struct BookDetailView: View {
     @State private var vm: BookDetailViewModel
     @Environment(\.modelContext) private var context
-    @Namespace private var namespace
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmDelete = false
 
     init(book: Book) {
         _vm = State(initialValue: BookDetailViewModel(book: book))
@@ -29,6 +30,25 @@ struct BookDetailView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Menu {
+                Button("Rate", systemImage: "star") {
+                    vm.pendingRating = vm.book.rating ?? 0
+                    vm.showRatingSheet = true
+                }
+                Button("Remove from Library", systemImage: "trash", role: .destructive) { confirmDelete = true }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+        }
+        .confirmationDialog("Remove this book?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Remove", role: .destructive) {
+                dismiss()
+                try? vm.delete(context: context)
+            }
+        } message: {
+            Text("Its reading sessions and notes will be deleted too.")
+        }
         .sheet(isPresented: $vm.showSessionSheet) { logSessionSheet }
         .sheet(isPresented: $vm.showNoteSheet)    { addNoteSheet }
         .sheet(isPresented: $vm.showRatingSheet)  { ratingSheet }
@@ -73,8 +93,13 @@ struct BookDetailView: View {
                         .foregroundStyle(.secondary)
 
                     // Status chip
-                    Button {
-                        vm.showRatingSheet = true
+                    Menu {
+                        ForEach(ReadingStatus.allCases) { status in
+                            Button(status.label, systemImage: status.icon) {
+                                ChronicleAnimations.impact()
+                                try? vm.setStatus(status, context: context)
+                            }
+                        }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: vm.book.readingStatus.icon)
@@ -99,6 +124,9 @@ struct BookDetailView: View {
             .padding(ChronicleSpacing.pageHorizontal)
             .padding(.bottom, ChronicleSpacing.xl)
         }
+        // Light text on a dark blur stays readable over any cover.
+        .foregroundStyle(.white)
+        .environment(\.colorScheme, .dark)
     }
 
     // MARK: - Progress
@@ -157,7 +185,7 @@ struct BookDetailView: View {
     private var statsRow: some View {
         HStack(spacing: ChronicleSpacing.m) {
             miniStat(
-                icon: "book.open",
+                icon: "book",
                 value: "\(vm.sessions.count)",
                 label: "Sessions",
                 color: ChronicleColors.books
@@ -199,7 +227,7 @@ struct BookDetailView: View {
         HStack(spacing: ChronicleSpacing.m) {
             Button {
                 ChronicleAnimations.impact()
-                vm.showSessionSheet = true
+                vm.openSessionSheet()
             } label: {
                 Label("Log Pages", systemImage: "plus.circle.fill")
                     .font(.system(size: 14, weight: .semibold))
@@ -274,6 +302,11 @@ struct BookDetailView: View {
                             .foregroundStyle(.green)
                             .font(.system(size: 13))
                     }
+                }
+
+                Section("Time (optional)") {
+                    TextField("Minutes", text: $vm.sessionMinutes)
+                        .keyboardType(.numberPad)
                 }
 
                 Section("Notes (optional)") {
